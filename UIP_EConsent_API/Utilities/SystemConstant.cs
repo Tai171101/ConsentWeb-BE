@@ -1,0 +1,13 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+
+namespace UIP_EConsent_API.Utilities
+{
+    public static class SystemConstant
+    {
+        public const int NumberLimitRequestForSubmitted = 5;
+    }
+}
