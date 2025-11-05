@@ -73,10 +73,10 @@ namespace UIP_EConsent_API.Controllers
         [HttpGet("form-consents")]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
-        public async Task<IActionResult> GetFormConsents(string guid, string deparmentName)
+        public async Task<IActionResult> GetFormConsents(string guid, string departmentName)
         {
             string submissionToken = string.Empty;
-            var urlForms = $"_api/web/lists/getbytitle('ECW-Forms')/items?$select=*,Department_Id/Department_Name&$expand=Department_Id&$filter=GUID_Form eq '{guid}' and Status eq 'Active' and Department_Id/Department_Name eq '{deparmentName}'";
+            var urlForms = $"_api/web/lists/getbytitle('ECW-Forms')/items?$select=*,Department_Id/Department_Name&$expand=Department_Id&$filter=GUID_Form eq '{guid}' and Status eq 'Active' and Department_Id/Department_Name eq '{departmentName}'";
             Forms? rawForm = null;
             List<FormFields>? rawFormFields = null;
             List<FormConsents>? rawFormConsents = null;
