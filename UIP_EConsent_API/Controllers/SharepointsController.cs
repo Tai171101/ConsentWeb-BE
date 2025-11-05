@@ -68,6 +68,157 @@ namespace UIP_EConsent_API.Controllers
             return BadRequest(result.ResultObj);
         }
 
+        // GET: api/<SharepointsController>/form-consents
+        [AllowAnonymous]
+        [HttpGet("form-consents")]
+        [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
+        [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
+        public async Task<IActionResult> GetFormConsents(string guid, string deparmentName)
+        {
+            string submissionToken = string.Empty;
+            var urlForms = $"_api/web/lists/getbytitle('ECW-Forms')/items?$select=*,Department_Id/Department_Name&$expand=Department_Id&$filter=GUID_Form eq '{guid}' and Status eq 'Active' and Department_Id/Department_Name eq '{deparmentName}'";
+            Forms? rawForm = null;
+            List<FormFields>? rawFormFields = null;
+            List<FormConsents>? rawFormConsents = null;
+            List<FieldInfomations>? rawFieldInfomations = null;
+            List<Consents>? rawConsents = null;
+
+            // 1. Lấy data từ SharePoint
+            try
+            {
+                var resultForm = await GetPublicDataAsync(urlForms) as List<Forms>;
+
+                if (resultForm is List<Forms> list && list.Count > 0)
+                {
+                    rawForm = list[0];
+                    // 2. Tạo token dùng một lần
+                    submissionToken = Guid.NewGuid().ToString();
+
+                    // 3. Lưu token vào cache, cho phép tồn tại trong 30 phút
+                    _cache.Set(submissionToken, true, TimeSpan.FromMinutes(30));
+                    var urlFormFields = $"_api/web/lists/getbytitle('ECW-Form_Fields')/items?$select=*&$filter=Form_Id eq {rawForm.ID} and Status eq 'Active'";
+                    var urlFormConsents = $"_api/web/lists/getbytitle('ECW-Form_Consents')/items?$select=*&$filter=Form_Id eq {rawForm.ID} and Status eq 'Active'";
+                    rawFormFields = await GetPublicDataAsync(urlFormFields) as List<FormFields>;
+                    rawFormConsents = await GetPublicDataAsync(urlFormConsents) as List<FormConsents>;
+                    rawFieldInfomations ??= new List<FieldInfomations>();
+                    rawConsents ??= new List<Consents>();
+                    if (rawFormFields != null)
+                    {
+                        foreach (var field in rawFormFields)
+                        {
+                            var urlFormInfomations = $"_api/web/lists/getbytitle('ECW-Field_Infomations')/items?$select=*&$filter=ID eq {field.Field_IdId} and Status eq 'Active'";
+                            var fieldData = await GetPublicDataAsync(urlFormInfomations) as List<FieldInfomations>;
+                            if (fieldData != null)
+                            {
+                                rawFieldInfomations.AddRange(fieldData);
+                            }
+                        }
+                    }
+
+                    if (rawFormConsents != null)
+                    {
+                        foreach (var consent in rawFormConsents)
+                        {
+                            var urlConsents = $"_api/web/lists/getbytitle('ECW-Consents')/items?$select=*&$filter=ID eq {consent.Consent_IdId} and Status eq 'Active'";
+                            var consentData = await GetPublicDataAsync(urlConsents) as List<Consents>;
+                            if (consentData != null)
+                            {
+                                rawConsents.AddRange(consentData);
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    return NotFound("No forms found.");
+                }
+            }
+            catch (ArgumentException ex)
+            {
+                return NotFound(ex.Message);
+            }
+            catch (Exception ex)
+            {
+                return BadRequest(ex.Message);
+            }
+
+            // Bat dau merge FormConsents + Consents va FormFields + FieldInfomations
+
+            var mergedFormConsents = rawFormConsents
+                .GroupJoin(
+                    rawConsents,
+                    fc => fc.Consent_IdId,
+                    c => c.ID,
+                    (fc, cList) => new { fc, cList }
+                )
+                .SelectMany(
+                    x => x.cList.DefaultIfEmpty(),
+                    (x, c) => new
+                    {
+                        // Trường từ FormConsents
+                        x.fc.ID,
+                        x.fc.Form_IdId,
+                        x.fc.Consent_IdId,
+                        x.fc.Consent_No,
+                        x.fc.Is_Required,
+                        x.fc.Is_Default_Checked,
+                        // Trường từ Consents (có thể null nếu không match)
+                        Consent_Code = c?.Consent_Code,
+                        Consent_Name_VI = c?.Consent_Name_VI,
+                        Consent_Desc_VI = c?.Consent_Desc_VI,
+                        Consent_Name_EN = c?.Consent_Name_EN,
+                        Consent_Desc_EN = c?.Consent_Desc_EN
+                    }
+                )
+                .ToList();
+
+            var mergedFormFields = rawFormFields
+                .GroupJoin(
+                    rawFieldInfomations,
+                    ff => ff.Field_IdId,
+                    fi => fi.ID,
+                    (ff, fiList) => new { ff, fiList }
+                )
+                .SelectMany(
+                    x => x.fiList.DefaultIfEmpty(),
+                    (x, fi) => new
+                    {
+                        // Trường từ FormFields
+                        x.ff.ID,
+                        x.ff.Form_IdId,
+                        x.ff.Field_IdId,
+                        x.ff.Field_No,
+                        x.ff.Is_Required,
+
+                        // Trường từ FieldInfomations (có thể null nếu không match)
+                        Field_Code = fi?.Field_Code,
+                        Field_Key = fi?.Field_Key,
+                        Question_Name_VI = fi?.Question_Name_VI,
+                        Question_Name_EN = fi?.Question_Name_EN,
+                        Field_Type = fi?.Field_Type,
+                        Field_Choice_Value_VI = fi?.Field_Choice_Value_VI,
+                        Field_Choice_Value_EN = fi?.Field_Choice_Value_EN,
+                        Default_Value = fi?.Default_Value,
+                        Field_Desc = fi?.Field_Desc,
+                        Field_Valid_Input = fi?.Field_Valid_Input,
+                        IsInputCheckEmail = fi?.IsInputCheckEmail ?? false,
+                        FieldIs_Required = fi?.Is_Required ?? false
+                    }
+                )
+                .ToList();
+
+            // 4. Trả về data và token cho client
+            return Ok(new
+            {
+                FormsResponse = rawForm,
+                FormFieldsResponse = mergedFormFields,
+                FormConsentsResponse = mergedFormConsents,
+                SubmissionToken = submissionToken,
+            });
+
+
+        }
+
         // GET: api/<SharepointsController>/public
         [AllowAnonymous]
         [HttpGet("public")]
@@ -76,15 +227,14 @@ namespace UIP_EConsent_API.Controllers
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
         public async Task<IActionResult> GetPublic(string url)
         {
-            // _api/web/lists/getbytitle('ECW-Forms')/items?$select=*,Department_Id/Department_Name&$expand=Department_Id&$filter=Department_Id/Department_Name eq 'IT 2'
-            // _api/web/lists/getbytitle('ECW-Form_Fields')/items
             string? listName = url.Split("getbytitle('")?[1]?.Split("')")?[0];
+
             if (string.IsNullOrEmpty(listName))
             {
                 return NotFound();
             }
 
-            /*var result = await _sharepointRepository.GetItemsAsync(url);
+            var result = await _sharepointRepository.GetItemsAsync(url);
 
             if (result.IsSuccessed)
             {
@@ -99,66 +249,57 @@ namespace UIP_EConsent_API.Controllers
                 }
             }
 
-            return BadRequest(result.ResultObj);*/
+            return BadRequest(result.ResultObj);
+        }
 
-            // 1. Lấy data từ SharePoint
-            var datasResult = await _sharepointRepository.GetItemsAsync(url);
-
-            if (!datasResult.IsSuccessed)
-            {
-                return BadRequest("Could not retrieve list url.");
-            }
-            if (!_listMappings.TryGetValue(listName ?? string.Empty, out var modelType))
-            {
-                return BadRequest($"Unsupported list name: {listName}");
-            }
-            if (datasResult.ResultObj is byte[] fileBytes)
-            {
-                return File(fileBytes, "application/octet-stream");
-            }
+        // GET: api/<SharepointsController>/public-model
+        [AllowAnonymous]
+        [HttpGet("public-model")]
+        [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
+        [ProducesResponseType(typeof(byte[]), StatusCodes.Status200OK)]
+        [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
+        public async Task<IActionResult> GetPublicModel(string url)
+        {
+            // _api/web/lists/getbytitle('ECW-Forms')/items?$select=*,Department_Id/Department_Name&$expand=Department_Id&$filter=Department_Id/Department_Name eq 'IT 2'
+            // _api/web/lists/getbytitle('ECW-Form_Fields')/items
 
             try
             {
+                // 1. Lấy data từ SharePoint
+                var datasResult = await GetPublicDataAsync(url);
                 // 2. Tạo token dùng một lần
                 var submissionToken = Guid.NewGuid().ToString();
 
                 // 3. Lưu token vào cache, cho phép tồn tại trong 30 phút
                 _cache.Set(submissionToken, true, TimeSpan.FromMinutes(30));
 
-                var method = typeof(SharePointHelper)
-                           .GetMethod("GetListItemsAsync", BindingFlags.Public | BindingFlags.Static);
-
-                if (method == null)
+                if (datasResult is byte[] fileBytes)
                 {
-                    return StatusCode(500, "Internal error: GetListItemsAsync method not found.");
+                    return File(fileBytes, "application/octet-stream");
                 }
-
-                var genericMethod = method.MakeGenericMethod(modelType);
-
-                var task = (Task)genericMethod.Invoke(null, new object[] { datasResult })!;
-                await task.ConfigureAwait(false);
-
-                var resultProperty = task.GetType().GetProperty("Result");
-                var data = resultProperty?.GetValue(task);
 
                 // 4. Trả về data và token cho client
                 return Ok(new
                 {
-                    Data = data,
+                    Data = datasResult,
                     SubmissionToken = submissionToken
                 });
             }
+            catch (ArgumentException ex)
+            {
+                return NotFound(ex.Message);
+            }
             catch (Exception ex)
             {
-                Console.WriteLine($" Deserialize error: {ex.Message}");
-                return Ok(datasResult.ResultObj);
+                return BadRequest(ex.Message);
             }
+
         }
 
         // POST api/v1/Sharepoints/results
         [AllowAnonymous]
         [HttpPost("results")]
-        public async Task<IActionResult> SubmitResults([FromBody] HalitosisResultSubmissionRequest request)
+        public async Task<IActionResult> SubmitResults([FromBody] FormResultSubmissionRequest request)
         {
             // --- LỚP BẢO VỆ 1: RATE LIMITING ---
             var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
@@ -514,12 +655,65 @@ namespace UIP_EConsent_API.Controllers
             return sb.Length > 0 ? sb.ToString() : null;
         }
 
+        private async Task<object?> GetPublicDataAsync(string url)
+        {
+            string? listName = url.Split("getbytitle('")?[1]?.Split("')")?[0];
+            if (string.IsNullOrEmpty(listName))
+            {
+                throw new ArgumentException("Invalid list name from URL.");
+            }
+
+            // 1. Lấy data từ SharePoint
+            var datasResult = await _sharepointRepository.GetItemsAsync(url);
+
+            if (!datasResult.IsSuccessed)
+            {
+                throw new Exception("Could not retrieve list url.");
+            }
+
+            if (!_listMappings.TryGetValue(listName ?? string.Empty, out var modelType))
+            {
+                throw new Exception($"Unsupported list name: {listName}");
+            }
+
+            if (datasResult.ResultObj is byte[] fileBytes)
+            {
+                // Trả về file bytes
+                return fileBytes;
+            }
+
+            try
+            {
+                var method = typeof(SharePointHelper)
+                            .GetMethod("GetListItemsAsync", BindingFlags.Public | BindingFlags.Static);
+
+                if (method == null)
+                {
+                    throw new Exception("Internal error: GetListItemsAsync method not found.");
+                }
+
+                var genericMethod = method.MakeGenericMethod(modelType);
+                var task = (Task)genericMethod.Invoke(null, new object[] { datasResult })!;
+                await task.ConfigureAwait(false);
+
+                var resultProperty = task.GetType().GetProperty("Result");
+                var data = resultProperty?.GetValue(task);
+
+                return data;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Deserialize error: {ex.Message}");
+                return datasResult.ResultObj;
+            }
+        }
+
     }
 
 
 
     // Tạo một class để chứa request body
-    public class HalitosisResultSubmissionRequest
+    public class FormResultSubmissionRequest
     {
         public string SubmissionToken { get; set; }
         public object Data { get; set; } // Dữ liệu câu trả lời

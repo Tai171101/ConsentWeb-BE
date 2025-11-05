@@ -11,11 +11,14 @@ namespace UIP_EConsent_API.Models
         public string? Question_Name_VI { get; set; }
         public string? Question_Name_EN { get; set; }
         public string? Field_Type { get; set; }
-        public string? Field_Choice_Value { get; set; }
+        public string? Field_Choice_Value_VI { get; set; }
+        public string? Field_Choice_Value_EN { get; set; }
         public string? Default_Value { get; set; }
         public string? Field_Desc { get; set; }
         public string? Field_Valid_Input { get; set; }
 
+        [JsonConverter(typeof(YesNoStringToBoolConverter))]
+        public bool IsInputCheckEmail { get; set; }
         [JsonConverter(typeof(YesNoStringToBoolConverter))]
         public bool Is_Required { get; set; }
     }

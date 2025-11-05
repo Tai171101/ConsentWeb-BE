@@ -67,7 +67,54 @@ namespace UIP_EConsent_API.Graph
             return resultList;
         }
 
+        public static int? GetCreatedItemId(ApiResult<object> postResult)
+        {
+            if (postResult?.ResultObj == null)
+                return null;
 
+            try
+            {
+                // Nếu ResultObj là JsonElement
+                if (postResult.ResultObj is JsonElement je)
+                {
+                    // Trường SharePoint return: {"d": { "Id": 42 }}
+                    if (je.TryGetProperty("d", out var d) &&
+                        d.TryGetProperty("Id", out var idProp))
+                    {
+                        return idProp.GetInt32();
+                    }
+
+                    // Trường hợp API trả trực tiếp {"Id": 42}
+                    if (je.TryGetProperty("Id", out var idProp2))
+                    {
+                        return idProp2.GetInt32();
+                    }
+                }
+                else
+                {
+                    // Deserialize nhanh nếu không phải JsonElement
+                    var json = JsonSerializer.Serialize(postResult.ResultObj);
+                    using var doc = JsonDocument.Parse(json);
+
+                    if (doc.RootElement.TryGetProperty("d", out var d) &&
+                        d.TryGetProperty("Id", out var idProp))
+                    {
+                        return idProp.GetInt32();
+                    }
+
+                    if (doc.RootElement.TryGetProperty("Id", out var idProp2))
+                    {
+                        return idProp2.GetInt32();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[GetCreatedItemId] Error: {ex.Message}");
+            }
+
+            return null;
+        }
 
     }
 }

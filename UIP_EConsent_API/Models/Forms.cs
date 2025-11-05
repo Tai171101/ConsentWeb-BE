@@ -9,5 +9,7 @@ namespace UIP_EConsent_API.Models
         public string? Form_Code_VI { get; set; }
         public string? Form_Title_EN { get; set; }
         public string? Form_Code_EN { get; set; }
+        public string? QRCode { get; set; }
+        public string? GUID_Form { get; set; }
     }
 }
