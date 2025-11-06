@@ -10,6 +10,7 @@ using System.Text.Json;
 using UIP_EConsent_API.Utilities;
 using UIP_EConsent_API.Graph;
 using System.Reflection;
+using System.Text.RegularExpressions;
 
 // For more information on enabling Web API for empty projects, visit https://go.microsoft.com/fwlink/?LinkID=397860
 
@@ -94,8 +95,8 @@ namespace UIP_EConsent_API.Controllers
                     // 2. Tạo token dùng một lần
                     submissionToken = Guid.NewGuid().ToString();
 
-                    // 3. Lưu token vào cache, cho phép tồn tại trong 30 phút
-                    _cache.Set(submissionToken, true, TimeSpan.FromMinutes(30));
+                    // 3. Lưu token vào cache, cho phép tồn tại trong n phút
+                    _cache.Set(submissionToken, true, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
                     var urlFormFields = $"_api/web/lists/getbytitle('ECW-Form_Fields')/items?$select=*&$filter=Form_Id eq {rawForm.ID} and Status eq 'Active'";
                     var urlFormConsents = $"_api/web/lists/getbytitle('ECW-Form_Consents')/items?$select=*&$filter=Form_Id eq {rawForm.ID} and Status eq 'Active'";
                     rawFormFields = await GetPublicDataAsync(urlFormFields) as List<FormFields>;
@@ -270,8 +271,8 @@ namespace UIP_EConsent_API.Controllers
                 // 2. Tạo token dùng một lần
                 var submissionToken = Guid.NewGuid().ToString();
 
-                // 3. Lưu token vào cache, cho phép tồn tại trong 30 phút
-                _cache.Set(submissionToken, true, TimeSpan.FromMinutes(30));
+                // 3. Lưu token vào cache, cho phép tồn tại trong n phút
+                _cache.Set(submissionToken, true, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
 
                 if (datasResult is byte[] fileBytes)
                 {
@@ -301,6 +302,7 @@ namespace UIP_EConsent_API.Controllers
         [HttpPost("results")]
         public async Task<IActionResult> SubmitResults([FromBody] FormResultSubmissionRequest request)
         {
+
             // --- LỚP BẢO VỆ 1: RATE LIMITING ---
             var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
             if (ipAddress == null)
@@ -330,150 +332,103 @@ namespace UIP_EConsent_API.Controllers
             // Xóa token ngay sau khi xác thực để chống replay attack
             _cache.Remove(request.SubmissionToken);
 
-
             // --- XỬ LÝ LƯU DỮ LIỆU ---
             // Nếu tất cả kiểm tra đều qua, tiến hành lưu kết quả
-            var url = "_api/web/lists/getbytitle('HalitosisResults')/items";
-
-            // Parse data từ object hoặc string
-            JsonElement dataObj;
-            if (request.Data is JsonElement element)
+            var urlFormsSubmissions = "_api/web/lists/getbytitle('ECW-Form_Submissions')/items";
+            var urlFormFieldsSubmission = "ECW-Field_Submissions";
+            var urlFormConsentsSubmission = "ECW-Consent_Submissions";
+            string lang = "en";
+            if (!string.IsNullOrEmpty(request.FormsSubmission.Language) && request.FormsSubmission.Language.ToLower() == "vi") lang = "vi";
+            var submissionItem = new System.Text.Json.Nodes.JsonObject
             {
-                dataObj = element;
-            }
-            else
-            {
-                var json = System.Text.Json.JsonSerializer.Serialize(request.Data);
-                dataObj = System.Text.Json.JsonSerializer.Deserialize<JsonElement>(json);
-            }
-            var answers = dataObj.GetProperty("answers");
-
-            var model = new HalitosisResultModel
-            {
-                Lang = dataObj.TryGetProperty("lang", out var langElement) ? langElement.GetString() : null,
-                TotalScore = dataObj.TryGetProperty("totalScore", out var score) ? score.GetInt32() : (int?)null,
-                UserEmail = dataObj.TryGetProperty("email", out var email) ? email.GetString() : null,
-                RiskLevel = null, // sẽ set sau
-                SubmittedDate = DateTime.UtcNow,
-                q1_Answer = answers.TryGetProperty("q1", out var q1) ? q1.GetString() : null,
-                q2_Answer = answers.TryGetProperty("q2", out var q2) ? q2.GetString() : null,
-                q3_Answer = answers.TryGetProperty("q3", out var q3) ? q3.GetString() : null,
-                q4_Answer = answers.TryGetProperty("q4", out var q4) ? q4.GetString() : null,
-                q5_Answer = answers.TryGetProperty("q5", out var q5) ? q5.GetString() : null,
-                q6_Answer = answers.TryGetProperty("q6", out var q6) ? q6.GetString() : null,
-                q7_Answer = answers.TryGetProperty("q7", out var q7) ? q7.GetString() : null,
-                q8_Answer = answers.TryGetProperty("q8", out var q8) ? q8.GetString() : null,
-                q9_Answer = answers.TryGetProperty("q9", out var q9) ? q9.GetString() : null,
-                q10_Answer = answers.TryGetProperty("q10", out var q10) ? q10.GetString() : null,
-                q11_Answer = answers.TryGetProperty("q11", out var q11) ? q11.GetString() : null,
-                q12_Answer = answers.TryGetProperty("q12", out var q12) ? q12.GetString() : null,
-                q13_Answer = answers.TryGetProperty("q13", out var q13) ? q13.GetString() : null,
-                q14_Answer = answers.TryGetProperty("q14", out var q14) ? q14.GetString() : null,
-                q15_Answer = answers.TryGetProperty("q15", out var q15) ? q15.GetString() : null,
-                SendEmail = "True"
+                ["Title"] = request.FormsSubmission.Client_GUID,
+                ["Department_IdId"] = request.FormsSubmission.Department_IdId,
+                ["Department_Name"] = request.FormsSubmission.Department_Name,
+                ["Form_Title_VI"] = request.FormsSubmission.Form_Title_VI,
+                ["Form_Title_EN"] = request.FormsSubmission.Form_Title_EN,
+                ["Form_Code_VI"] = request.FormsSubmission.Form_Code_VI,
+                ["Form_Code_EN"] = request.FormsSubmission.Form_Code_EN,
+                ["GUID_Submission"] = request.FormsSubmission.Client_GUID,
+                ["GUID_Form"] = request.FormsSubmission.GUID_Form,
+                ["QRCode"] = request.FormsSubmission.QRCode,
+                ["Is_Deleted"] = "No",
+                ["Status"] = "Active",
+                ["Form_IdId"] = request.FormsSubmission.ID,
+                ["Form_IdValue"] = request.FormsSubmission.ID,
+                ["Language"] = lang,
+                ["Submitted_At"] = DateTime.UtcNow
             };
 
-            // Lấy answers thành Dictionary
-            var answersDict = new Dictionary<string, string>();
-            for (int i = 1; i <= 15; i++)
+            var resultSubmissionItem = await _sharepointRepository.PostItemAsync<object>(urlFormsSubmissions, submissionItem);
+            if (!resultSubmissionItem.IsSuccessed)
             {
-                var key = $"q{i}";
-                var value = model.GetType().GetProperty($"q{i}_Answer")?.GetValue(model)?.ToString();
-                if (value != null) answersDict[key] = value;
+                return BadRequest(resultSubmissionItem);
             }
 
-            // Chọn ngôn ngữ
-            string lang = "en";
-            if (!string.IsNullOrEmpty(model.Lang) && model.Lang.ToLower() == "vi") lang = "vi";
-            var questions = lang == "vi" ? HalitosisSurveyResources.QuestionsVi : HalitosisSurveyResources.QuestionsEn;
-            var advices = lang == "vi" ? HalitosisSurveyResources.AdvicesVi : HalitosisSurveyResources.AdvicesEn;
+            int? submissionId = null;
 
-            model.TotalScore = CalculateTotalScore(answersDict);
-            model.RiskLevel = CalculateRiskLevel(model.TotalScore, lang);
-            // Tính severity song ngữ
-            string severityEn = CalculateRiskLevel(model.TotalScore, "en") ?? "";
-            string severityVi = CalculateRiskLevel(model.TotalScore, "vi") ?? "";
-            // Chuẩn bị personalizedDetails cho advice builder
-            var personalizedDetails = new List<(string questionEn, string questionVi, string adviceEn, string adviceVi, int score)>();
-            for (int i = 0; i < 15; i++)
+            if (resultSubmissionItem.ResultObj != null)
             {
-                var key = $"q{i + 1}";
-                if (!answersDict.TryGetValue(key, out var ans)) continue;
-                var ansLower = ans?.ToLower() ?? "";
-                int scoreDetail = 0;
-                if (ansLower.StartsWith("never") || ansLower.StartsWith("không bao giờ")) scoreDetail = 0;
-                else if (ansLower.StartsWith("occasionally") || ansLower.StartsWith("thỉnh thoảng")) scoreDetail = 1;
-                else if (ansLower.StartsWith("frequently") || ansLower.StartsWith("thường xuyên")) scoreDetail = 2;
-                else if (ansLower.StartsWith("always") || ansLower.StartsWith("luôn luôn")) scoreDetail = 3;
-                if (scoreDetail >= 2) // personalized nếu frequently/always
+                var jsonString = resultSubmissionItem.ResultObj.ToString();
+                if (!string.IsNullOrWhiteSpace(jsonString))
                 {
-                    personalizedDetails.Add((
-                        HalitosisSurveyResources.QuestionsEn[i],
-                        HalitosisSurveyResources.QuestionsVi[i],
-                        HalitosisSurveyResources.AdvicesEn[i],
-                        HalitosisSurveyResources.AdvicesVi[i],
-                        scoreDetail
-                    ));
+                    submissionId = ExtractIdFromJson(jsonString);
+
+                    var fieldItems = request.FormFieldsData.Select(f => new JsonObject
+                    {
+                        ["Title"] = f.Field_Key,
+                        ["Form_Submission_IdId"] = submissionId,
+                        ["Form_Submission_IDValue"] = submissionId,
+                        ["Form_Field_IDValue"] = f.Field_IdId,
+                        ["Form_Field_IdId"] = f.Field_IdId,
+                        ["Field_Code"] = f.Field_Code,
+                        ["Field_Key"] = f.Field_Key,
+                        ["Question_Name_VI"] = f.Question_Name_VI,
+                        ["Question_Name_EN"] = f.Question_Name_EN,
+                        ["Field_Desc"] = f.Field_Desc,
+                        ["Field_Valid_Input"] = f.Field_Valid_Input,
+                        ["Is_Required"] = BoolToYesNo(f.Is_Required),
+                        ["Field_No"] = StringToInt(f.Field_No),
+                        ["Field_Type"] = f.Field_Type,
+                        ["Field_Value_Text"] = f.Field_Type != "TextArea" ? f.ValueInput : null,
+                        ["Field_Value_MultiText"] = f.Field_Type == "TextArea" ? f.ValueInput : null,
+                        ["Is_Field_Text"] = f.Field_Type != "TextArea" ? "Yes" : "No",
+                        ["Status"] = "Active"
+                    }).ToList();
+
+                    var consentItems = request.FormConsentsData.Select(c => new JsonObject
+                    {
+                        ["Title"] = c.Consent_Code,
+                        ["Form_Submission_IdId"] = submissionId,
+                        ["Form_Submission_IdValue"] = submissionId,
+                        ["Consent_IdId"] = c.Consent_IdId,
+                        ["Consent_IdValue"] = c.Consent_IdId,
+                        ["Consent_No"] = StringToInt(c.Consent_No),
+                        ["Is_Checked"] = BoolToYesNo(c.value),
+                        ["Is_Required"] = BoolToYesNo(c.Is_Required),
+                        ["Consent_Code"] = c.Consent_Code,
+                        ["Consent_Name_VI"] = c.Consent_Name_VI,
+                        ["Consent_Desc_VI"] = c.Consent_Desc_VI,
+                        ["Consent_Name_EN"] = c.Consent_Name_EN,
+                        ["Consent_Desc_EN"] = c.Consent_Desc_EN,
+                        ["Status"] = "Active"
+                    }).ToList();
+                    var fieldResponse = await _sharepointRepository.PostItemsAsyncFixMultiSave(urlFormFieldsSubmission, fieldItems);
+                    var consentResponse = await _sharepointRepository.PostItemsAsyncFixMultiSave(urlFormConsentsSubmission, consentItems);
+
+                    if (!fieldResponse.IsSuccessed || !consentResponse.IsSuccessed)
+                        return BadRequest("Error while saving Fields or Consents.");
+
                 }
             }
-            // Sinh HTML advice đúng script
-            model.PersonalizedAdvice = HalitosisAdviceBuilder.BuildPersonalizedAdviceHtml(
-                personalizedDetails,
-                lang
-            );
-            model.EmailBody = HalitosisAdviceBuilder.BuildHalitosisAdviceHtml(
-                model.TotalScore ?? 0,
-                severityEn,
-                severityVi,
-                personalizedDetails,
-                lang
-            );
-            // GeneralAdvice là phần bullet HTML chung
-            if (model.TotalScore <= 2)
-                model.GeneralAdvice = HalitosisAdviceBuilder.GeneralAdviceBulletsHtmlMinimal(lang);
-            else if (model.TotalScore <= 18)
-                model.GeneralAdvice = HalitosisAdviceBuilder.GeneralAdviceBulletsHtmlModerate(lang);
-            else
-                model.GeneralAdvice = HalitosisAdviceBuilder.GeneralAdviceBulletsHtmlSevere(lang);
 
-            var item = new System.Text.Json.Nodes.JsonObject
+            if (submissionId == null)
             {
-                ["Lang"] = model.Lang,
-                ["TotalScore"] = model.TotalScore,
-                ["RiskLevel"] = model.RiskLevel,
-                ["SubmittedDate"] = model.SubmittedDate,
-                ["q1_Answer"] = model.q1_Answer,
-                ["q2_Answer"] = model.q2_Answer,
-                ["q3_Answer"] = model.q3_Answer,
-                ["q4_Answer"] = model.q4_Answer,
-                ["q5_Answer"] = model.q5_Answer,
-                ["q6_Answer"] = model.q6_Answer,
-                ["q7_Answer"] = model.q7_Answer,
-                ["q8_Answer"] = model.q8_Answer,
-                ["q9_Answer"] = model.q9_Answer,
-                ["q10_Answer"] = model.q10_Answer,
-                ["q11_Answer"] = model.q11_Answer,
-                ["q12_Answer"] = model.q12_Answer,
-                ["q13_Answer"] = model.q13_Answer,
-                ["q14_Answer"] = model.q14_Answer,
-                ["q15_Answer"] = model.q15_Answer,
-                ["UserEmail"] = model.UserEmail,
-                ["PersonalizedAdvice"] = model.PersonalizedAdvice,
-                ["EmailBody"] = model.EmailBody,
-                ["SendEmail"] = model.SendEmail,
-                ["GeneralAdvice"] = model.GeneralAdvice
-            };
-
-            var result = await _sharepointRepository.PostItemAsync<object>(url, item);
-            if (!result.IsSuccessed)
-                return BadRequest(result);
-            // Trả về PersonalizedAdvice, GeneralAdvice, TotalScore, RiskLevel cho frontend
+                return BadRequest("Cannot get created item ID from SharePoint response");
+            }
             return Ok(new
             {
-                PersonalizedAdvice = model.PersonalizedAdvice,
-                GeneralAdvice = model.GeneralAdvice,
-                TotalScore = model.TotalScore,
-                RiskLevel = model.RiskLevel
+                IsSuccessed = true,
             });
         }
 
@@ -605,56 +560,6 @@ namespace UIP_EConsent_API.Controllers
 
         }
 
-        private static string? CalculateRiskLevel(int? totalScore, string lang)
-        {
-            if (totalScore == null) return null;
-            if (lang == "vi")
-            {
-                if (totalScore <= 2) return "Tối thiểu";
-                if (totalScore <= 9) return "Nhẹ";
-                if (totalScore <= 18) return "Trung bình";
-                if (totalScore <= 30) return "Nặng";
-                return "Rất nặng";
-            }
-            else
-            {
-                if (totalScore <= 2) return "Minimal";
-                if (totalScore <= 9) return "Mild";
-                if (totalScore <= 18) return "Moderate";
-                if (totalScore <= 30) return "Severe";
-                return "Extreme";
-            }
-        }
-
-        private static int CalculateTotalScore(Dictionary<string, string> answers)
-        {
-            int total = 0;
-            foreach (var answer in answers.Values)
-            {
-                var ans = answer?.ToLower() ?? "";
-                if (ans.StartsWith("never") || ans.StartsWith("không bao giờ")) total += 0;
-                else if (ans.StartsWith("occasionally") || ans.StartsWith("thỉnh thoảng")) total += 1;
-                else if (ans.StartsWith("frequently") || ans.StartsWith("thường xuyên")) total += 2;
-                else if (ans.StartsWith("always") || ans.StartsWith("luôn luôn")) total += 3;
-            }
-            return total;
-        }
-
-        private static string GeneratePersonalizedAdvice(Dictionary<string, string> answers, string[] questions, string[] advices)
-        {
-            var sb = new System.Text.StringBuilder();
-            for (int i = 0; i < questions.Length; i++)
-            {
-                if (!answers.TryGetValue($"q{i + 1}", out var ans)) continue;
-                var ansLower = ans?.ToLower() ?? "";
-                if (ansLower.StartsWith("frequently") || ansLower.StartsWith("always"))
-                {
-                    sb.AppendLine($"- {questions[i]}: {advices[i]}");
-                }
-            }
-            return sb.Length > 0 ? sb.ToString() : null;
-        }
-
         private async Task<object?> GetPublicDataAsync(string url)
         {
             string? listName = url.Split("getbytitle('")?[1]?.Split("')")?[0];
@@ -708,6 +613,48 @@ namespace UIP_EConsent_API.Controllers
             }
         }
 
+        public static string? BoolToYesNo(bool? value) =>
+            value == null ? null : (value.Value ? "Yes" : "No");
+        public static int? StringToInt(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return null;
+            return int.TryParse(value, out var result) ? result : null;
+        }
+
+        private static int? ExtractIdFromJson(string jsonString)
+        {
+            if (string.IsNullOrWhiteSpace(jsonString))
+                return null;
+
+            try
+            {
+                var json = JsonNode.Parse(jsonString)?.AsObject();
+
+                // Trường hợp OData {"d": {...}}
+                int? id = json?["d"]?["Id"]?.GetValue<int?>();
+                if (id.HasValue)
+                    return id;
+
+                // Trường hợp trực tiếp {"Id":123}
+                id = json?["Id"]?.GetValue<int?>();
+                if (id.HasValue)
+                    return id;
+
+                // Fallback regex: tìm lần đầu "Id":123 trong chuỗi (batch response)
+                var match = Regex.Match(jsonString, "\"Id\"\\s*:\\s*(\\d+)");
+                if (match.Success && int.TryParse(match.Groups[1].Value, out int parsedId))
+                    return parsedId;
+            }
+            catch
+            {
+                // ignore parse lỗi, fallback regex
+                var match = Regex.Match(jsonString, "\"Id\"\\s*:\\s*(\\d+)");
+                if (match.Success && int.TryParse(match.Groups[1].Value, out int parsedId))
+                    return parsedId;
+            }
+
+            return null;
+        }
     }
 
 
@@ -716,6 +663,8 @@ namespace UIP_EConsent_API.Controllers
     public class FormResultSubmissionRequest
     {
         public string SubmissionToken { get; set; }
-        public object Data { get; set; } // Dữ liệu câu trả lời
+        public FormsSubmission FormsSubmission { get; set; }
+        public List<FormFieldsSubmission> FormFieldsData { get; set; }
+        public List<FormConsentsSubmission> FormConsentsData { get; set; }
     }
 }

@@ -9,5 +9,6 @@ namespace UIP_EConsent_API.Utilities
     public static class SystemConstant
     {
         public const int NumberLimitRequestForSubmitted = 5;
+        public const int NumberLimitMinuteForSubmissionToken = 30;
     }
 }

@@ -7,6 +7,8 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.Identity.Client;
+using System.Text.RegularExpressions;
+using System.Text.Json;
 
 namespace UIP_EConsent_API.Repositories.Sharepoints
 
@@ -546,6 +548,99 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
             var response = await client.SendAsync(batchRequest);
 
             return await ProcessResponse<T>(response);
+        }
+
+
+        public async Task<ApiResult<object>> PostItemsAsyncFixMultiSave(string listName, List<JsonObject> items)
+        {
+            var accessToken = await GetAccessToken();
+            using var client = _httpClientFactory.CreateClient();
+            string fullUrl = _configuration["ApiSettings:GatewayAddress"];
+            string path = new Uri(fullUrl).AbsolutePath;
+            client.BaseAddress = new Uri(fullUrl);
+            client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+
+            // Lấy ListItemEntityTypeFullName
+            var listInfoResp = await client.GetAsync($"{path}_api/web/lists/getbytitle('{listName}')?$select=ListItemEntityTypeFullName");
+            listInfoResp.EnsureSuccessStatusCode();
+            var listInfoJson = JsonNode.Parse(await listInfoResp.Content.ReadAsStringAsync());
+            var entityType = listInfoJson?["ListItemEntityTypeFullName"]?.ToString();
+            if (string.IsNullOrEmpty(entityType))
+                return new ApiResult<object> { IsSuccessed = false, Message = "Cannot get ListItemEntityTypeFullName" };
+
+            // POST đơn lẻ
+            if (items.Count == 1)
+            {
+                var item = JsonNode.Parse(items[0].ToJsonString()) as JsonObject;
+                item["__metadata"] = new JsonObject { ["type"] = entityType };
+
+                var json = item.ToJsonString();
+                var resp = await client.PostAsync(
+                    $"{path}_api/web/lists/getbytitle('{listName}')/items",
+                    new StringContent(json, Encoding.UTF8, "application/json"));
+                var content = await resp.Content.ReadAsStringAsync();
+
+                int? createdId = null;
+                if (resp.IsSuccessStatusCode)
+                {
+                    var createdJson = JsonNode.Parse(content);
+                    createdId = createdJson?["Id"]?.GetValue<int>();
+                }
+
+                return new ApiResult<object>
+                {
+                    IsSuccessed = resp.IsSuccessStatusCode,
+                    Message = content,
+                    ResultObj = createdId
+                };
+            }
+
+            // POST batch nhiều item
+            var batchId = $"batch_{Guid.NewGuid():N}";
+            var changeSetId = $"changeset_{Guid.NewGuid():N}";
+            var sb = new StringBuilder();
+
+            sb.AppendLine($"--{batchId}");
+            sb.AppendLine($"Content-Type: multipart/mixed; boundary={changeSetId}");
+            sb.AppendLine();
+
+            foreach (var originalItem in items)
+            {
+                var item = JsonNode.Parse(originalItem.ToJsonString()) as JsonObject;
+                item["__metadata"] = new JsonObject { ["type"] = entityType };
+
+                sb.AppendLine($"--{changeSetId}");
+                sb.AppendLine("Content-Type: application/http");
+                sb.AppendLine("Content-Transfer-Encoding: binary");
+                sb.AppendLine();
+                sb.AppendLine($"POST {path}_api/web/lists/getbytitle('{listName}')/items HTTP/1.1");
+                sb.AppendLine("Content-Type: application/json;odata=verbose");
+                sb.AppendLine();
+                sb.AppendLine(item.ToJsonString());
+            }
+
+            sb.AppendLine($"--{changeSetId}--");
+            sb.AppendLine($"--{batchId}--");
+
+            var batchContent = new StringContent(sb.ToString());
+            batchContent.Headers.ContentType = MediaTypeHeaderValue.Parse($"multipart/mixed; boundary={batchId}");
+
+            var batchResp = await client.PostAsync($"{path}_api/$batch", batchContent);
+            var batchRespText = await batchResp.Content.ReadAsStringAsync();
+
+            // Parse Id từ response batch
+            var createdIds = new List<int>();
+            var matches = Regex.Matches(batchRespText, "\"Id\":(\\d+)");
+            foreach (Match m in matches)
+                createdIds.Add(int.Parse(m.Groups[1].Value));
+
+            return new ApiResult<object>
+            {
+                IsSuccessed = batchResp.IsSuccessStatusCode,
+                Message = batchRespText,
+                ResultObj = createdIds
+            };
         }
         #endregion
 
