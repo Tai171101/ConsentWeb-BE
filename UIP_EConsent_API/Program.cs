@@ -12,6 +12,7 @@ using UIP_EConsent_API.Repositories.Sharepoints;
 using UIP_EConsent_API.Repositories.Mails;
 
 var builder = WebApplication.CreateBuilder(args);
+DotNetEnv.Env.Load();
 
 builder.Services.AddHttpClient();
 builder.Services.AddHttpClient<IUserRepository, UserRepository>(c =>

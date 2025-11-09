@@ -11,6 +11,11 @@ using UIP_EConsent_API.Utilities;
 using UIP_EConsent_API.Graph;
 using System.Reflection;
 using System.Text.RegularExpressions;
+using UIP_EConsent_API.ViewModels.System.User;
+using System.ComponentModel.DataAnnotations;
+using UIP_EConsent_API.Repositories.Mails;
+using UIP_EConsent_API.Entities;
+using UIP_EConsent_API.ViewModels.Common;
 
 // For more information on enabling Web API for empty projects, visit https://go.microsoft.com/fwlink/?LinkID=397860
 
@@ -22,6 +27,7 @@ namespace UIP_EConsent_API.Controllers
     public class SharepointsController : ControllerBase
     {
         private readonly ISharepointRepository _sharepointRepository;
+        private readonly IMailRepository _mailRepository;
         private readonly IConfiguration _configuration;
         private readonly IMemoryCache _cache;
 
@@ -32,11 +38,13 @@ namespace UIP_EConsent_API.Controllers
             ["ECW-Consents"] = typeof(Consents),
             ["ECW-Form_Consents"] = typeof(FormConsents),
             ["ECW-Form_Fields"] = typeof(FormFields),
+            ["ECW-EmailTemplate"] = typeof(EmailTemplate),
         };
 
-        public SharepointsController(ISharepointRepository sharepointRepository, IConfiguration configuration, IMemoryCache cache)
+        public SharepointsController(ISharepointRepository sharepointRepository, IMailRepository mailRepository, IConfiguration configuration, IMemoryCache cache)
         {
             _sharepointRepository = sharepointRepository;
+            _mailRepository = mailRepository;
             _configuration = configuration;
             _cache = cache;
 
@@ -74,35 +82,41 @@ namespace UIP_EConsent_API.Controllers
         [HttpGet("form-consents")]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
-        public async Task<IActionResult> GetFormConsents(string guid, string departmentName)
+        public async Task<IActionResult> GetFormConsents(string guid, string departmentName, ILogger<SharepointsController> logger)
         {
             string submissionToken = string.Empty;
-            var urlForms = $"_api/web/lists/getbytitle('ECW-Forms')/items?$select=*,Department_Id/Department_Name&$expand=Department_Id&$filter=GUID_Form eq '{guid}' and Status eq 'Active' and Department_Id/Department_Name eq '{departmentName}'";
             Forms? rawForm = null;
             List<FormFields>? rawFormFields = null;
             List<FormConsents>? rawFormConsents = null;
             List<FieldInfomations>? rawFieldInfomations = null;
             List<Consents>? rawConsents = null;
 
-            // 1. Lấy data từ SharePoint
             try
             {
+                // 1. Lấy data từ SharePoint
+                var urlForms = $"_api/web/lists/getbytitle('ECW-Forms')/items?$select=*,Department_Id/Department_Name&$expand=Department_Id&$filter=GUID_Form eq '{guid}' and Status eq 'Active' and Department_Id/Department_Name eq '{departmentName}'";
                 var resultForm = await GetPublicDataAsync(urlForms) as List<Forms>;
 
                 if (resultForm is List<Forms> list && list.Count > 0)
                 {
                     rawForm = list[0];
+
                     // 2. Tạo token dùng một lần
                     submissionToken = Guid.NewGuid().ToString();
 
                     // 3. Lưu token vào cache, cho phép tồn tại trong n phút
                     _cache.Set(submissionToken, true, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
+
                     var urlFormFields = $"_api/web/lists/getbytitle('ECW-Form_Fields')/items?$select=*&$filter=Form_Id eq {rawForm.ID} and Status eq 'Active'";
                     var urlFormConsents = $"_api/web/lists/getbytitle('ECW-Form_Consents')/items?$select=*&$filter=Form_Id eq {rawForm.ID} and Status eq 'Active'";
+
                     rawFormFields = await GetPublicDataAsync(urlFormFields) as List<FormFields>;
                     rawFormConsents = await GetPublicDataAsync(urlFormConsents) as List<FormConsents>;
+
                     rawFieldInfomations ??= new List<FieldInfomations>();
                     rawConsents ??= new List<Consents>();
+
+                    // Lấy FieldInfomations
                     if (rawFormFields != null)
                     {
                         foreach (var field in rawFormFields)
@@ -110,12 +124,11 @@ namespace UIP_EConsent_API.Controllers
                             var urlFormInfomations = $"_api/web/lists/getbytitle('ECW-Field_Infomations')/items?$select=*&$filter=ID eq {field.Field_IdId} and Status eq 'Active'";
                             var fieldData = await GetPublicDataAsync(urlFormInfomations) as List<FieldInfomations>;
                             if (fieldData != null)
-                            {
                                 rawFieldInfomations.AddRange(fieldData);
-                            }
                         }
                     }
 
+                    // Lấy Consents
                     if (rawFormConsents != null)
                     {
                         foreach (var consent in rawFormConsents)
@@ -123,102 +136,99 @@ namespace UIP_EConsent_API.Controllers
                             var urlConsents = $"_api/web/lists/getbytitle('ECW-Consents')/items?$select=*&$filter=ID eq {consent.Consent_IdId} and Status eq 'Active'";
                             var consentData = await GetPublicDataAsync(urlConsents) as List<Consents>;
                             if (consentData != null)
-                            {
                                 rawConsents.AddRange(consentData);
-                            }
                         }
                     }
                 }
                 else
                 {
-                    return NotFound("No forms found.");
+                    return ApiResponseHelper.NotFoundResult("No forms found.");
                 }
+
+                // --- Merge FormConsents + Consents ---
+                var mergedFormConsents = rawFormConsents
+                    .GroupJoin(
+                        rawConsents,
+                        fc => fc.Consent_IdId,
+                        c => c.ID,
+                        (fc, cList) => new { fc, cList }
+                    )
+                    .SelectMany(
+                        x => x.cList.DefaultIfEmpty(),
+                        (x, c) => new
+                        {
+                            // Trường từ FormConsents
+                            x.fc.ID,
+                            x.fc.Form_IdId,
+                            x.fc.Consent_IdId,
+                            x.fc.Consent_No,
+                            x.fc.Is_Required,
+                            x.fc.Is_Default_Checked,
+                            // Trường từ Consents (có thể null nếu không match)
+                            Consent_Code = c?.Consent_Code,
+                            Consent_Name_VI = c?.Consent_Name_VI,
+                            Consent_Desc_VI = c?.Consent_Desc_VI,
+                            Consent_Name_EN = c?.Consent_Name_EN,
+                            Consent_Desc_EN = c?.Consent_Desc_EN
+                        }
+                    )
+                    .ToList();
+
+                // --- Merge FormFields + FieldInfomations ---
+                var mergedFormFields = rawFormFields
+                    .GroupJoin(
+                        rawFieldInfomations,
+                        ff => ff.Field_IdId,
+                        fi => fi.ID,
+                        (ff, fiList) => new { ff, fiList }
+                    )
+                    .SelectMany(
+                        x => x.fiList.DefaultIfEmpty(),
+                        (x, fi) => new
+                        {
+                            // Trường từ FormFields
+                            x.ff.ID,
+                            x.ff.Form_IdId,
+                            x.ff.Field_IdId,
+                            x.ff.Field_No,
+                            x.ff.Is_Required,
+
+                            // Trường từ FieldInfomations (có thể null nếu không match)
+                            Field_Code = fi?.Field_Code,
+                            Field_Key = fi?.Field_Key,
+                            Question_Name_VI = fi?.Question_Name_VI,
+                            Question_Name_EN = fi?.Question_Name_EN,
+                            Field_Type = fi?.Field_Type,
+                            Field_Choice_Value_VI = fi?.Field_Choice_Value_VI,
+                            Field_Choice_Value_EN = fi?.Field_Choice_Value_EN,
+                            Default_Value = fi?.Default_Value,
+                            Field_Desc = fi?.Field_Desc,
+                            Field_Valid_Input = fi?.Field_Valid_Input,
+                            IsInputCheckEmail = fi?.IsInputCheckEmail ?? false,
+                            FieldIs_Required = fi?.Is_Required ?? false
+                        }
+                    )
+                    .ToList();
+
+                // 4. Trả về data và token cho client
+                return ApiResponseHelper.OkOrFile(new
+                {
+                    FormsResponse = rawForm,
+                    FormFieldsResponse = mergedFormFields,
+                    FormConsentsResponse = mergedFormConsents,
+                    SubmissionToken = submissionToken,
+                });
             }
             catch (ArgumentException ex)
             {
-                return NotFound(ex.Message);
+                return ApiResponseHelper.NotFoundResult(ex.Message);
             }
             catch (Exception ex)
             {
-                return BadRequest(ex.Message);
+                return ApiResponseHelper.InternalServerError("Unexpected error occurred while fetching form consents", logger, ex);
             }
-
-            // Bat dau merge FormConsents + Consents va FormFields + FieldInfomations
-
-            var mergedFormConsents = rawFormConsents
-                .GroupJoin(
-                    rawConsents,
-                    fc => fc.Consent_IdId,
-                    c => c.ID,
-                    (fc, cList) => new { fc, cList }
-                )
-                .SelectMany(
-                    x => x.cList.DefaultIfEmpty(),
-                    (x, c) => new
-                    {
-                        // Trường từ FormConsents
-                        x.fc.ID,
-                        x.fc.Form_IdId,
-                        x.fc.Consent_IdId,
-                        x.fc.Consent_No,
-                        x.fc.Is_Required,
-                        x.fc.Is_Default_Checked,
-                        // Trường từ Consents (có thể null nếu không match)
-                        Consent_Code = c?.Consent_Code,
-                        Consent_Name_VI = c?.Consent_Name_VI,
-                        Consent_Desc_VI = c?.Consent_Desc_VI,
-                        Consent_Name_EN = c?.Consent_Name_EN,
-                        Consent_Desc_EN = c?.Consent_Desc_EN
-                    }
-                )
-                .ToList();
-
-            var mergedFormFields = rawFormFields
-                .GroupJoin(
-                    rawFieldInfomations,
-                    ff => ff.Field_IdId,
-                    fi => fi.ID,
-                    (ff, fiList) => new { ff, fiList }
-                )
-                .SelectMany(
-                    x => x.fiList.DefaultIfEmpty(),
-                    (x, fi) => new
-                    {
-                        // Trường từ FormFields
-                        x.ff.ID,
-                        x.ff.Form_IdId,
-                        x.ff.Field_IdId,
-                        x.ff.Field_No,
-                        x.ff.Is_Required,
-
-                        // Trường từ FieldInfomations (có thể null nếu không match)
-                        Field_Code = fi?.Field_Code,
-                        Field_Key = fi?.Field_Key,
-                        Question_Name_VI = fi?.Question_Name_VI,
-                        Question_Name_EN = fi?.Question_Name_EN,
-                        Field_Type = fi?.Field_Type,
-                        Field_Choice_Value_VI = fi?.Field_Choice_Value_VI,
-                        Field_Choice_Value_EN = fi?.Field_Choice_Value_EN,
-                        Default_Value = fi?.Default_Value,
-                        Field_Desc = fi?.Field_Desc,
-                        Field_Valid_Input = fi?.Field_Valid_Input,
-                        IsInputCheckEmail = fi?.IsInputCheckEmail ?? false,
-                        FieldIs_Required = fi?.Is_Required ?? false
-                    }
-                )
-                .ToList();
-
-            // 4. Trả về data và token cho client
-            return Ok(new
-            {
-                FormsResponse = rawForm,
-                FormFieldsResponse = mergedFormFields,
-                FormConsentsResponse = mergedFormConsents,
-                SubmissionToken = submissionToken,
-            });
-
-
         }
+
 
         // GET: api/<SharepointsController>/public
         [AllowAnonymous]
@@ -226,31 +236,30 @@ namespace UIP_EConsent_API.Controllers
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(byte[]), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
-        public async Task<IActionResult> GetPublic(string url)
+        public async Task<IActionResult> GetPublic(string url, ILogger<SharepointsController> logger)
         {
-            string? listName = url.Split("getbytitle('")?[1]?.Split("')")?[0];
-
-            if (string.IsNullOrEmpty(listName))
+            try
             {
-                return NotFound();
+                string? listName = url.Split("getbytitle('")?[1]?.Split("')")?[0];
+
+                if (string.IsNullOrEmpty(listName))
+                {
+                    return ApiResponseHelper.NotFoundResult("List not found");
+                }
+
+                var result = await _sharepointRepository.GetItemsAsync(url);
+
+                if (result.IsSuccessed)
+                {
+                    return ApiResponseHelper.OkOrFile(result.ResultObj);
+                }
+
+                return ApiResponseHelper.Error("Failed to retrieve data");
             }
-
-            var result = await _sharepointRepository.GetItemsAsync(url);
-
-            if (result.IsSuccessed)
+            catch (Exception ex)
             {
-                try
-                {
-                    var bytes = (byte[])result.ResultObj;
-                    return File(bytes, "application/octet-stream");
-                }
-                catch (Exception)
-                {
-                    return Ok(result.ResultObj);
-                }
+                return ApiResponseHelper.InternalServerError("Unexpected error occurred", logger, ex);
             }
-
-            return BadRequest(result.ResultObj);
         }
 
         // GET: api/<SharepointsController>/public-model
@@ -259,179 +268,489 @@ namespace UIP_EConsent_API.Controllers
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(byte[]), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
-        public async Task<IActionResult> GetPublicModel(string url)
+        public async Task<IActionResult> GetPublicModel(string url, ILogger<SharepointsController> logger)
         {
             // _api/web/lists/getbytitle('ECW-Forms')/items?$select=*,Department_Id/Department_Name&$expand=Department_Id&$filter=Department_Id/Department_Name eq 'IT 2'
             // _api/web/lists/getbytitle('ECW-Form_Fields')/items
-
             try
             {
                 // 1. Lấy data từ SharePoint
                 var datasResult = await GetPublicDataAsync(url);
+
                 // 2. Tạo token dùng một lần
                 var submissionToken = Guid.NewGuid().ToString();
 
-                // 3. Lưu token vào cache, cho phép tồn tại trong n phút
+                // 3. Lưu token vào cache, tồn tại trong n phút
                 _cache.Set(submissionToken, true, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
 
+                // 4. Nếu dữ liệu là file, trả trực tiếp
                 if (datasResult is byte[] fileBytes)
                 {
                     return File(fileBytes, "application/octet-stream");
                 }
 
-                // 4. Trả về data và token cho client
-                return Ok(new
+                // 5. Nếu là dữ liệu JSON, trả chuẩn ApiSuccessResult
+                var responseData = new
                 {
                     Data = datasResult,
                     SubmissionToken = submissionToken
-                });
+                };
+
+                return ApiResponseHelper.OkOrFile(responseData);
             }
             catch (ArgumentException ex)
             {
-                return NotFound(ex.Message);
+                // 6. NotFound trả chuẩn ApiErrorResult
+                return ApiResponseHelper.NotFoundResult(ex.Message);
             }
             catch (Exception ex)
             {
-                return BadRequest(ex.Message);
+                // 7. Internal server error + logging
+                return ApiResponseHelper.InternalServerError("Unexpected error occurred", logger, ex);
             }
-
         }
+
 
         // POST api/v1/Sharepoints/results
         [AllowAnonymous]
         [HttpPost("results")]
-        public async Task<IActionResult> SubmitResults([FromBody] FormResultSubmissionRequest request)
+        public async Task<IActionResult> SubmitResults([FromBody] FormResultSubmissionRequest request, ILogger<SharepointsController> logger)
         {
-
-            // --- LỚP BẢO VỆ 1: RATE LIMITING ---
-            var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
-            if (ipAddress == null)
+            try
             {
-                return BadRequest("Cannot determine IP address.");
-            }
+                // 1. Kiểm tra model
+                if (!ModelState.IsValid)
+                    return ApiResponseHelper.ValidationError(ModelState.Values
+                        .SelectMany(v => v.Errors)
+                        .Select(e => e.ErrorMessage)
+                        .ToArray());
 
-            var cacheKey = $"ratelimit_{ipAddress}";
-            var hitCount = _cache.Get<int?>(cacheKey);
-
-            if (hitCount.HasValue && hitCount >= SystemConstant.NumberLimitRequestForSubmitted) // Cho phép so request mỗi phút
-            {
-                return StatusCode(StatusCodes.Status429TooManyRequests, "Rate limit exceeded. Try again later.");
-            }
-
-            // Tăng bộ đếm và đặt thời gian hết hạn là 1 phút
-            var newCount = (hitCount ?? 0) + 1;
-            _cache.Set(cacheKey, newCount, TimeSpan.FromMinutes(1));
-
-
-            // --- LỚP BẢO VỆ 2: ONE-TIME TOKEN ---
-            if (string.IsNullOrEmpty(request.SubmissionToken) || !_cache.TryGetValue(request.SubmissionToken, out _))
-            {
-                return BadRequest("Invalid or missing submission token.");
-            }
-
-            // Xóa token ngay sau khi xác thực để chống replay attack
-            _cache.Remove(request.SubmissionToken);
-
-            // --- XỬ LÝ LƯU DỮ LIỆU ---
-            // Nếu tất cả kiểm tra đều qua, tiến hành lưu kết quả
-            var urlFormsSubmissions = "_api/web/lists/getbytitle('ECW-Form_Submissions')/items";
-            var urlFormFieldsSubmission = "ECW-Field_Submissions";
-            var urlFormConsentsSubmission = "ECW-Consent_Submissions";
-            string lang = "en";
-            if (!string.IsNullOrEmpty(request.FormsSubmission.Language) && request.FormsSubmission.Language.ToLower() == "vi") lang = "vi";
-            var submissionItem = new System.Text.Json.Nodes.JsonObject
-            {
-                ["Title"] = request.FormsSubmission.Client_GUID,
-                ["Department_IdId"] = request.FormsSubmission.Department_IdId,
-                ["Department_Name"] = request.FormsSubmission.Department_Name,
-                ["Form_Title_VI"] = request.FormsSubmission.Form_Title_VI,
-                ["Form_Title_EN"] = request.FormsSubmission.Form_Title_EN,
-                ["Form_Code_VI"] = request.FormsSubmission.Form_Code_VI,
-                ["Form_Code_EN"] = request.FormsSubmission.Form_Code_EN,
-                ["GUID_Submission"] = request.FormsSubmission.Client_GUID,
-                ["GUID_Form"] = request.FormsSubmission.GUID_Form,
-                ["QRCode"] = request.FormsSubmission.QRCode,
-                ["Is_Deleted"] = "No",
-                ["Status"] = "Active",
-                ["Form_IdId"] = request.FormsSubmission.ID,
-                ["Form_IdValue"] = request.FormsSubmission.ID,
-                ["Language"] = lang,
-                ["Submitted_At"] = DateTime.UtcNow
-            };
-
-            var resultSubmissionItem = await _sharepointRepository.PostItemAsync<object>(urlFormsSubmissions, submissionItem);
-            if (!resultSubmissionItem.IsSuccessed)
-            {
-                return BadRequest(resultSubmissionItem);
-            }
-
-            int? submissionId = null;
-
-            if (resultSubmissionItem.ResultObj != null)
-            {
-                var jsonString = resultSubmissionItem.ResultObj.ToString();
-                if (!string.IsNullOrWhiteSpace(jsonString))
+                // --- LỚP BẢO VỆ 1: RATE LIMITING ---
+                var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
+                if (ipAddress == null)
                 {
-                    submissionId = ExtractIdFromJson(jsonString);
-
-                    var fieldItems = request.FormFieldsData.Select(f => new JsonObject
-                    {
-                        ["Title"] = f.Field_Key,
-                        ["Form_Submission_IdId"] = submissionId,
-                        ["Form_Submission_IDValue"] = submissionId,
-                        ["Form_Field_IDValue"] = f.Field_IdId,
-                        ["Form_Field_IdId"] = f.Field_IdId,
-                        ["Field_Code"] = f.Field_Code,
-                        ["Field_Key"] = f.Field_Key,
-                        ["Question_Name_VI"] = f.Question_Name_VI,
-                        ["Question_Name_EN"] = f.Question_Name_EN,
-                        ["Field_Desc"] = f.Field_Desc,
-                        ["Field_Valid_Input"] = f.Field_Valid_Input,
-                        ["Is_Required"] = BoolToYesNo(f.Is_Required),
-                        ["Field_No"] = StringToInt(f.Field_No),
-                        ["Field_Type"] = f.Field_Type,
-                        ["Field_Value_Text"] = f.Field_Type != "TextArea" ? f.ValueInput : null,
-                        ["Field_Value_MultiText"] = f.Field_Type == "TextArea" ? f.ValueInput : null,
-                        ["Is_Field_Text"] = f.Field_Type != "TextArea" ? "Yes" : "No",
-                        ["Status"] = "Active"
-                    }).ToList();
-
-                    var consentItems = request.FormConsentsData.Select(c => new JsonObject
-                    {
-                        ["Title"] = c.Consent_Code,
-                        ["Form_Submission_IdId"] = submissionId,
-                        ["Form_Submission_IdValue"] = submissionId,
-                        ["Consent_IdId"] = c.Consent_IdId,
-                        ["Consent_IdValue"] = c.Consent_IdId,
-                        ["Consent_No"] = StringToInt(c.Consent_No),
-                        ["Is_Checked"] = BoolToYesNo(c.value),
-                        ["Is_Required"] = BoolToYesNo(c.Is_Required),
-                        ["Consent_Code"] = c.Consent_Code,
-                        ["Consent_Name_VI"] = c.Consent_Name_VI,
-                        ["Consent_Desc_VI"] = c.Consent_Desc_VI,
-                        ["Consent_Name_EN"] = c.Consent_Name_EN,
-                        ["Consent_Desc_EN"] = c.Consent_Desc_EN,
-                        ["Status"] = "Active"
-                    }).ToList();
-                    var fieldResponse = await _sharepointRepository.PostItemsAsyncFixMultiSave(urlFormFieldsSubmission, fieldItems);
-                    var consentResponse = await _sharepointRepository.PostItemsAsyncFixMultiSave(urlFormConsentsSubmission, consentItems);
-
-                    if (!fieldResponse.IsSuccessed || !consentResponse.IsSuccessed)
-                        return BadRequest("Error while saving Fields or Consents.");
-
+                    return ApiResponseHelper.Error("Cannot determine IP address.");
                 }
-            }
 
-            if (submissionId == null)
-            {
-                return BadRequest("Cannot get created item ID from SharePoint response");
+                var cacheKey = $"ratelimit_{ipAddress}";
+                var hitCount = _cache.Get<int?>(cacheKey);
+
+                if (hitCount.HasValue && hitCount >= SystemConstant.NumberLimitRequestForSubmitted) // Cho phép so request mỗi phút
+                {
+                    return StatusCode(StatusCodes.Status429TooManyRequests,
+                        new ApiErrorResult<object>("Rate limit exceeded. Try again later."));
+                }
+
+                // Tăng bộ đếm và đặt thời gian hết hạn là 1 phút
+                _cache.Set(cacheKey, (hitCount ?? 0) + 1, TimeSpan.FromMinutes(1));
+
+                // --- LỚP BẢO VỆ 2: ONE-TIME TOKEN ---
+                if (string.IsNullOrEmpty(request.SubmissionToken) || !_cache.TryGetValue(request.SubmissionToken, out _))
+                {
+                    return ApiResponseHelper.Error("Invalid or missing submission token.");
+                }
+
+                // Xóa token ngay sau khi xác thực để chống replay attack
+                _cache.Remove(request.SubmissionToken);
+
+                // --- XỬ LÝ LƯU DỮ LIỆU ---
+                string emailValue = string.Empty;
+                var urlFormsSubmissions = "_api/web/lists/getbytitle('ECW-Form_Submissions')/items";
+                var urlFormFieldsSubmission = "ECW-Field_Submissions";
+                var urlFormConsentsSubmission = "ECW-Consent_Submissions";
+                string lang = request.FormsSubmission.Language?.ToLower() == "vi" ? "vi" : "en";
+
+                // Tạo object submission
+                var submissionItem = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["Title"] = request.FormsSubmission.Client_GUID,
+                    ["Department_IdId"] = request.FormsSubmission.Department_IdId,
+                    ["Department_IdValue"] = request.FormsSubmission.Department_IdId,
+                    ["Department_Name"] = request.FormsSubmission.Department_Name,
+                    ["Form_Title_VI"] = request.FormsSubmission.Form_Title_VI,
+                    ["Form_Title_EN"] = request.FormsSubmission.Form_Title_EN,
+                    ["Form_Code_VI"] = request.FormsSubmission.Form_Code_VI,
+                    ["Form_Code_EN"] = request.FormsSubmission.Form_Code_EN,
+                    ["GUID_Submission"] = request.FormsSubmission.Client_GUID,
+                    ["GUID_Form"] = request.FormsSubmission.GUID_Form,
+                    ["QRCode"] = request.FormsSubmission.QRCode,
+                    ["Is_Deleted"] = "No",
+                    ["Status"] = "Active",
+                    ["Otp_Status"] = "Pending",
+                    ["Form_IdId"] = request.FormsSubmission.ID,
+                    ["Form_IdValue"] = request.FormsSubmission.ID,
+                    ["Language"] = lang,
+                    ["Submitted_At"] = DateTime.UtcNow
+                };
+
+                var resultSubmissionItem = await _sharepointRepository.PostItemAsync<object>(urlFormsSubmissions, submissionItem);
+                if (!resultSubmissionItem.IsSuccessed)
+                {
+                    return ApiResponseHelper.Error(resultSubmissionItem.ResultObj ?? "Error while creating submission.");
+                }
+
+                int? submissionId = null;
+
+                if (resultSubmissionItem.ResultObj != null)
+                {
+                    var jsonString = resultSubmissionItem.ResultObj.ToString();
+                    if (!string.IsNullOrWhiteSpace(jsonString))
+                    {
+                        submissionId = ExtractIdFromJson(jsonString);
+
+                        // --- XỬ LÝ FIELD ITEMS ---
+                        var fieldItems = request.FormFieldsData.Select(f => new JsonObject
+                        {
+                            ["Title"] = f.Field_Key,
+                            ["Form_Submission_IdId"] = submissionId,
+                            ["Form_Submission_IDValue"] = submissionId,
+                            ["Form_Field_IDValue"] = f.Field_IdId,
+                            ["Form_Field_IdId"] = f.Field_IdId,
+                            ["Field_Code"] = f.Field_Code,
+                            ["Field_Key"] = f.Field_Key,
+                            ["Question_Name_VI"] = f.Question_Name_VI,
+                            ["Question_Name_EN"] = f.Question_Name_EN,
+                            ["Field_Desc"] = f.Field_Desc,
+                            ["Field_Valid_Input"] = f.Field_Valid_Input,
+                            ["Is_Required"] = BoolToYesNo(f.Is_Required),
+                            ["Field_No"] = StringToInt(f.Field_No),
+                            ["Field_Type"] = f.Field_Type,
+                            ["Field_Value_Text"] = f.Field_Type != "TextArea" ? f.ValueInput : null,
+                            ["Field_Value_MultiText"] = f.Field_Type == "TextArea" ? f.ValueInput : null,
+                            ["Is_Field_Text"] = f.Field_Type != "TextArea" ? "Yes" : "No",
+                            ["Status"] = "Active"
+                        }).ToList();
+
+                        emailValue = fieldItems.FirstOrDefault(f => f["Field_Key"]?.ToString() == "Email")?["Field_Value_Text"]?.ToString();
+
+                        // --- XỬ LÝ CONSENT ITEMS ---
+                        var consentItems = request.FormConsentsData.Select(c => new JsonObject
+                        {
+                            ["Title"] = c.Consent_Code,
+                            ["Form_Submission_IdId"] = submissionId,
+                            ["Form_Submission_IdValue"] = submissionId,
+                            ["Consent_IdId"] = c.Consent_IdId,
+                            ["Consent_IdValue"] = c.Consent_IdId,
+                            ["Consent_No"] = StringToInt(c.Consent_No),
+                            ["Is_Checked"] = BoolToYesNo(c.value),
+                            ["Is_Required"] = BoolToYesNo(c.Is_Required),
+                            ["Consent_Code"] = c.Consent_Code,
+                            ["Consent_Name_VI"] = c.Consent_Name_VI,
+                            ["Consent_Desc_VI"] = c.Consent_Desc_VI,
+                            ["Consent_Name_EN"] = c.Consent_Name_EN,
+                            ["Consent_Desc_EN"] = c.Consent_Desc_EN,
+                            ["Status"] = "Active"
+                        }).ToList();
+
+                        // Lưu fields và consents vào SharePoint
+                        var fieldResponse = await _sharepointRepository.PostItemsAsyncFixMultiSave(urlFormFieldsSubmission, fieldItems);
+                        var consentResponse = await _sharepointRepository.PostItemsAsyncFixMultiSave(urlFormConsentsSubmission, consentItems);
+
+                        if (!fieldResponse.IsSuccessed || !consentResponse.IsSuccessed)
+                        {
+                            return ApiResponseHelper.Error("Error while saving Fields or Consents.");
+                        }
+                    }
+                }
+
+                if (submissionId == null)
+                {
+                    return ApiResponseHelper.Error("Cannot get created item ID from SharePoint response");
+                }
+
+                // --- Tạo token dùng một lần cho Form ---
+                var submissionTokenForm = Guid.NewGuid().ToString();
+                var submissionCache = new SubmissionCacheEntry
+                {
+                    FormSubmissionId = (int)submissionId,
+                    Email = emailValue,
+                    GUID_Submission = request.FormsSubmission.Client_GUID,
+                };
+                _cache.Set(submissionTokenForm, submissionCache, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
+
+                // --- Trả về thành công ---
+                return ApiResponseHelper.OkOrFile(new
+                {
+                    SubmissionToken = submissionTokenForm,
+                });
             }
-            return Ok(new
+            catch (Exception ex)
             {
-                IsSuccessed = true,
-            });
+                // --- Xử lý lỗi server và log ---
+                return ApiResponseHelper.InternalServerError("Unexpected error occurred during submission", logger, ex);
+            }
         }
 
+
+
+        // POST: api/<SharepointsController>/request-otp
+        [AllowAnonymous]
+        [HttpPost("request-otp")]
+        [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
+        [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
+        public async Task<IActionResult> GenerateAndSendOtpAsync([FromBody] RequestOtpModel request, ILogger<SharepointsController> logger)
+        {
+            try
+            {
+                // 1. Kiểm tra model
+                if (!ModelState.IsValid)
+                    return ApiResponseHelper.ValidationError(ModelState.Values
+                        .SelectMany(v => v.Errors)
+                        .Select(e => e.ErrorMessage)
+                        .ToArray());
+
+                // --- LỚP BẢO VỆ 1: RATE LIMITING ---
+                var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
+                if (ipAddress == null)
+                {
+                    return ApiResponseHelper.Error("Cannot determine IP address.");
+                }
+
+                var cacheKey = $"ratelimit_{ipAddress}";
+                var hitCount = _cache.Get<int?>(cacheKey);
+
+                if (hitCount.HasValue && hitCount >= SystemConstant.NumberLimitRequestForSubmitted) // Cho phép so request mỗi phút
+                {
+                    return StatusCode(StatusCodes.Status429TooManyRequests,
+                        new ApiErrorResult<object>("Rate limit exceeded. Try again later."));
+                }
+
+                // Tăng bộ đếm và đặt thời gian hết hạn là 1 phút
+                _cache.Set(cacheKey, (hitCount ?? 0) + 1, TimeSpan.FromMinutes(1));
+
+                // --- LỚP BẢO VỆ 2: ONE-TIME TOKEN ---
+                if (string.IsNullOrEmpty(request.SubmissionToken) || !_cache.TryGetValue(request.SubmissionToken, out _))
+                {
+                    return ApiResponseHelper.Error("Invalid or missing submission token.");
+                }
+
+                var submissionCache = _cache.Get<SubmissionCacheEntry>(request.SubmissionToken);
+                if (submissionCache == null)
+                    return ApiResponseHelper.Error("Invalid or expired submission token.");
+
+                // --- KIỂM TRA OTP RESEND ---
+                if (!IsResendAllowed(submissionCache, SystemConstant.NumberLimitMaxResendOtpCount,
+                    TimeSpan.FromSeconds(SystemConstant.NumberLimitMinOtpInterval)))
+                {
+                    return ApiResponseHelper.Error("Resend OTP too frequently or exceeded max attempts.");
+                }
+
+                var urlOtpLogsNew = "_api/web/lists/getbytitle('ECW-Otp_Logs')/items";
+
+                // --- SINH OTP ---
+                var otp = new Random().Next(1000, 10000).ToString();
+                // Tạo object ECW-Otp_Logs
+                var OtpLogItemNew = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["Form_Submission_Id"] = submissionCache.FormSubmissionId,
+                    ["Form_Submission_IdValue"] = submissionCache.FormSubmissionId,
+                    ["Status"] = "Pending",
+                    ["Otp_Type"] = "Submit",
+                    ["Otp_Code"] = otp,
+                    ["Sent_Date"] = DateTime.UtcNow,
+                    ["GUID_Submission"] = submissionCache.GUID_Submission,
+                    ["Email"] = submissionCache.Email
+                };
+                var resultOtpLogItemNew = await _sharepointRepository.PostItemAsync<object>(urlOtpLogsNew, OtpLogItemNew);
+                if (!resultOtpLogItemNew.IsSuccessed)
+                {
+                    return ApiResponseHelper.Error(resultOtpLogItemNew.ResultObj ?? "Error while creating Otp Log.");
+                }
+                int? optLogId = null;
+
+                if (resultOtpLogItemNew.ResultObj != null)
+                {
+                    var jsonString = resultOtpLogItemNew.ResultObj.ToString();
+                    if (!string.IsNullOrWhiteSpace(jsonString))
+                    {
+                        optLogId = ExtractIdFromJson(jsonString);
+                        if (submissionCache.OtpLogId == null)
+                        {
+                            // Tạo object submission
+                            var submissionItem = new System.Text.Json.Nodes.JsonObject
+                            {
+                                ["Otp_Status"] = "Otp Send"
+                            };
+                            var urlFormsSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items({submissionCache.FormSubmissionId})";
+                            var resultSubmissionItem = await _sharepointRepository.PutItemAsync<object>(urlFormsSubmissions, submissionItem);
+                            if (!resultSubmissionItem.IsSuccessed)
+                            {
+                                return ApiResponseHelper.Error(resultSubmissionItem.ResultObj ?? "Error while updating submission.");
+                            }
+                        }
+                        else
+                        {
+                            var urlOtpLogsUpdate = $"_api/web/lists/getbytitle('ECW-Otp_Logs')/items({submissionCache.OtpLogId})";
+                            // Tạo object ECW-Otp_Logs
+                            var OtpLogItemUpdate = new System.Text.Json.Nodes.JsonObject
+                            {
+                                ["Status"] = "Expired"
+                            };
+
+                            var resultOtpLogItemUpdate = await _sharepointRepository.PutItemAsync<object>(urlOtpLogsUpdate, OtpLogItemUpdate);
+                            if (!resultOtpLogItemUpdate.IsSuccessed)
+                            {
+                                return ApiResponseHelper.Error(resultOtpLogItemUpdate.ResultObj ?? "Error while updating Otp Log.");
+                            }
+                        }
+
+
+                        // --- CẬP NHẬT TRẠNG THÁI OTP ---
+
+                        _cache.Set($"otp:{submissionCache.FormSubmissionId}", otp,
+                            TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForOtpExpiration));
+                        submissionCache.OtpLogId = optLogId;
+                        submissionCache.OtpRequestCount++;
+                        submissionCache.Status = "OtpSent";
+                        submissionCache.LastOtpSentTime = DateTime.UtcNow;
+                        _cache.Set(request.SubmissionToken, submissionCache,
+                            TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
+
+                    }
+                }
+                if (optLogId == null)
+                {
+                    return ApiResponseHelper.Error("Cannot get created item ID from SharePoint response");
+                }
+
+                // --- TRẢ KẾT QUẢ THÀNH CÔNG ---
+                return ApiResponseHelper.OkOrFile(new
+                {
+                    SubmissionToken = request.SubmissionToken,
+                    OTPTest = otp
+                });
+            }
+
+            catch (Exception ex)
+            {
+                // --- XỬ LÝ LỖI SERVER VÀ LOG ---
+                return ApiResponseHelper.InternalServerError("Unexpected error occurred during OTP generation", logger, ex);
+            }
+        }
+
+
+        // POST: api/<SharepointsController>/verify-otp
+        [AllowAnonymous]
+        [HttpPost("verify-otp")]
+        [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
+        [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
+        public async Task<IActionResult> VerifyOtpAsync(
+                                                        [FromQuery, Required] string submissiontoken,
+                                                        [FromQuery, Required] string otp,
+                                                        [FromQuery, Required] string verify,
+                                                        ILogger<SharepointsController> logger)
+        {
+            try
+            {
+                // 1. Kiểm tra model
+                if (!ModelState.IsValid)
+                    return ApiResponseHelper.ValidationError(ModelState.Values
+                        .SelectMany(v => v.Errors)
+                        .Select(e => e.ErrorMessage)
+                        .ToArray());
+
+                // --- LỚP BẢO VỆ 1: RATE LIMITING ---
+                var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
+                if (ipAddress == null)
+                {
+                    return ApiResponseHelper.Error("Cannot determine IP address.");
+                }
+
+                var cacheKey = $"ratelimit_{ipAddress}";
+                var hitCount = _cache.Get<int?>(cacheKey);
+
+                if (hitCount.HasValue && hitCount >= SystemConstant.NumberLimitRequestForSubmitted) // Cho phép so request mỗi phút
+                {
+                    return StatusCode(StatusCodes.Status429TooManyRequests,
+                        new ApiErrorResult<object>("Rate limit exceeded. Try again later."));
+                }
+
+                // Tăng bộ đếm và đặt thời gian hết hạn là 1 phút
+                _cache.Set(cacheKey, (hitCount ?? 0) + 1, TimeSpan.FromMinutes(1));
+
+                // --- LỚP BẢO VỆ 2: ONE-TIME TOKEN ---
+                if (string.IsNullOrEmpty(submissiontoken) || !_cache.TryGetValue(submissiontoken, out _))
+                {
+                    return ApiResponseHelper.Error("Invalid or missing submission token.");
+                }
+
+                var submissionCache = _cache.Get<SubmissionCacheEntry>(submissiontoken);
+                if (submissionCache == null)
+                    return ApiResponseHelper.Error("Invalid or expired submission token.");
+
+                // --- KIỂM TRA OTP ---
+                var otpKey = $"otp:{submissionCache.FormSubmissionId}";
+                var cachedOtp = _cache.Get<string>(otpKey);
+
+                if (cachedOtp == null || cachedOtp != otp || submissionCache.OtpLogId == null)
+                    return ApiResponseHelper.Error("Invalid or expired OTP.");
+
+                // --- CẬP NHẬT TRẠNG THÁI OTP ---
+
+                // Tạo object submission
+                var submissionItem = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["Otp_Status"] = "Confirmed",
+                    ["Otp"] = cachedOtp,
+                    ["Confirmed_At"] = DateTime.UtcNow
+                };
+                var urlFormsSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items({submissionCache.FormSubmissionId})";
+                var resultSubmissionItem = await _sharepointRepository.PutItemAsync<object>(urlFormsSubmissions, submissionItem);
+                if (!resultSubmissionItem.IsSuccessed)
+                {
+                    return ApiResponseHelper.Error(resultSubmissionItem.ResultObj ?? "Error while updating submission.");
+                }
+
+
+                var urlOtpLogsUpdate = $"_api/web/lists/getbytitle('ECW-Otp_Logs')/items({submissionCache.OtpLogId})";
+                // Tạo object ECW-Otp_Logs
+                var OtpLogItemUpdate = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["Status"] = "Confirmed",
+                    ["Verified_Date"] = DateTime.UtcNow,
+                    ["Verify"] = verify
+                };
+
+                var resultOtpLogItemUpdate = await _sharepointRepository.PutItemAsync<object>(urlOtpLogsUpdate, OtpLogItemUpdate);
+                if (!resultOtpLogItemUpdate.IsSuccessed)
+                {
+                    return ApiResponseHelper.Error(resultOtpLogItemUpdate.ResultObj ?? "Error while updating Otp Log.");
+                }
+
+                // --- XÁC THỰC THÀNH CÔNG ---
+                submissionCache.Status = "Verified";
+
+                // Xóa OTP và token khỏi cache
+                _cache.Remove($"otp:{submissionCache.FormSubmissionId}");
+                _cache.Remove(submissiontoken);
+
+                // --- TRẢ KẾT QUẢ THÀNH CÔNG ---
+                return ApiResponseHelper.OkOrFile(new { });
+            }
+            catch (Exception ex)
+            {
+                // --- XỬ LÝ LỖI SERVER VÀ LOG ---
+                return ApiResponseHelper.InternalServerError("Unexpected error occurred during OTP verification", logger, ex);
+            }
+        }
+
+
+        [AllowAnonymous]
+        [HttpPost("mail")]
+        [ProducesResponseType(StatusCodes.Status204NoContent)]
+        public async Task<IActionResult> SendEmailAsync(string templateID)
+        {
+            var urlTemplate = $"_api/web/lists/getbytitle('ECW-EmailTemplate')/items?$select=*&$filter=Status eq 'Active' and TemplateID eq '{templateID}'";
+            // 1. Lấy template từ SharePoint
+            var datasResult = await GetPublicDataAsync(urlTemplate);
+
+            var firstItem = (datasResult as System.Collections.IEnumerable)?
+                    .Cast<EmailTemplate>()
+                    .FirstOrDefault();
+            var aswd = await _mailRepository.SendEmailAsync("giathuan2388@gmail.com", firstItem.EmailTitle, firstItem.Template);
+
+            return Ok(aswd);
+        }
         // POST api/<SharepointsController>/item?url={url}
         [HttpPost("item")]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
@@ -655,6 +974,15 @@ namespace UIP_EConsent_API.Controllers
 
             return null;
         }
+
+        private static bool IsResendAllowed(SubmissionCacheEntry submission, int maxResendCount, TimeSpan minInterval)
+        {
+            if (submission.OtpRequestCount >= maxResendCount)
+                return false;
+            if ((DateTime.UtcNow - submission.LastOtpSentTime) < minInterval)
+                return false;
+            return true;
+        }
     }
 
 
@@ -662,9 +990,23 @@ namespace UIP_EConsent_API.Controllers
     // Tạo một class để chứa request body
     public class FormResultSubmissionRequest
     {
+        [Required(ErrorMessage = "SubmissionToken is required.")]
         public string SubmissionToken { get; set; }
+        [Required(ErrorMessage = "FormsSubmission is required.")]
         public FormsSubmission FormsSubmission { get; set; }
+        [Required(ErrorMessage = "FormFieldsData is required.")]
         public List<FormFieldsSubmission> FormFieldsData { get; set; }
+        [Required(ErrorMessage = "FormConsentsData is required.")]
         public List<FormConsentsSubmission> FormConsentsData { get; set; }
+    }
+
+
+    public class RequestOtpModel
+    {
+        [Required(ErrorMessage = "SubmissionToken is required.")]
+        public string SubmissionToken { get; set; }
+
+        [Required(ErrorMessage = "EmailRequest is required.")]
+        public SendEmailRequest EmailRequest { get; set; }
     }
 }

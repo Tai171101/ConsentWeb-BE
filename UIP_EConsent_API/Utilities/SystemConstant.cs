@@ -10,5 +10,8 @@ namespace UIP_EConsent_API.Utilities
     {
         public const int NumberLimitRequestForSubmitted = 5;
         public const int NumberLimitMinuteForSubmissionToken = 30;
+        public const int NumberLimitMinuteForOtpExpiration = 5;
+        public const int NumberLimitMaxResendOtpCount = 5;
+        public const int NumberLimitMinOtpInterval = 60;
     }
 }

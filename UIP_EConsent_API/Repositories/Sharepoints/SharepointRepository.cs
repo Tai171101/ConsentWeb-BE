@@ -409,6 +409,7 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
             var accessToken = await GetAccessToken();
 
             using var client = _httpClientFactory.CreateClient();
+            client.BaseAddress = new Uri(_configuration["ApiSettings:GatewayAddress"]);
             client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
             client.DefaultRequestHeaders.Add("X-HTTP-Method", "MERGE");
             client.DefaultRequestHeaders.Add("IF-MATCH", "*");

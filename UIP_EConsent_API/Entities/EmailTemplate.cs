@@ -12,5 +12,6 @@
         public string EmailTitle { get; set; }
         public string Template { get; set; }
         public string Params { get; set; }
+        public string Status { get; set; }
     }
 }

@@ -20,31 +20,61 @@ namespace UIP_EConsent_API.Repositories.Mails
 
         public async Task<string> SendEmailAsync(string receivers, string title, string content)
         {
-            var sendMailURL = _configuration["SendMailURL"];
+            // Lấy URL Flow từ config
+            var sendMailURL = Environment.GetEnvironmentVariable("SendMailURL")
+                  ?? throw new InvalidOperationException("SendMailURL not set");
+
+            // Dữ liệu POST
             var postData = new
             {
                 receivers,
                 title,
-                content,
+                content
             };
 
+            // Tạo HttpClient
             var httpClient = _httpClientFactory.CreateClient();
+
+            // Tạo HttpRequestMessage
             var request = new HttpRequestMessage(HttpMethod.Post, sendMailURL)
             {
                 Content = new StringContent(JsonConvert.SerializeObject(postData), Encoding.UTF8, "application/json")
             };
 
-            var response = await httpClient.SendAsync(request);
-            var responseContent = await response.Content.ReadAsStringAsync();
-            var responseObject = JsonConvert.DeserializeObject<dynamic>(responseContent);
+            // --- Thêm header bảo mật ---
+            // Header secret (trigger Flow dùng Trigger Condition)
+            var secret = _configuration["JWT:Key"]; // hoặc config khác
+            request.Headers.Add("x-my-secret", secret);
 
-            string link = responseObject?.link;
-            return link;
+            try
+            {
+                var response = await httpClient.SendAsync(request);
+
+                // Kiểm tra response
+                response.EnsureSuccessStatusCode();
+
+                var responseContent = await response.Content.ReadAsStringAsync();
+                // Deserialize JSON
+                var responseObject = JsonConvert.DeserializeObject<dynamic>(responseContent);
+
+                string link = responseObject?.link;
+                return link ?? string.Empty;
+            }
+            catch (HttpRequestException httpEx)
+            {
+                Console.WriteLine($"HTTP Error: {httpEx.Message}");
+                return string.Empty;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Unexpected Error: {ex.Message}");
+                return string.Empty;
+            }
         }
 
         public async Task<EmailTemplate> GetEmailTemplateByTemplateID(string templateID)
         {
-            var emailTemplate = await _sharepointHelper.GetItem<EmailTemplate>("EmailTemplate", $"filter= TemplateID eq '{templateID}'");
+            var emailTemplate = await _sharepointHelper.GetItem<EmailTemplate>("ECW-EmailTemplate", $"filter=Status eq 'Active' and TemplateID eq '{templateID}'");
             return emailTemplate;
         }
     }
