@@ -635,9 +635,7 @@ namespace UIP_EConsent_API.Controllers
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
         public async Task<IActionResult> VerifyOtpAsync(
-                                                        [FromQuery, Required] string submissiontoken,
-                                                        [FromQuery, Required] string otp,
-                                                        [FromQuery, Required] string verify,
+                                                        [FromBody] VerifyOtpRequest request,
                                                         ILogger<SharepointsController> logger)
         {
             try
@@ -669,12 +667,12 @@ namespace UIP_EConsent_API.Controllers
                 _cache.Set(cacheKey, (hitCount ?? 0) + 1, TimeSpan.FromMinutes(1));
 
                 // --- LỚP BẢO VỆ 2: ONE-TIME TOKEN ---
-                if (string.IsNullOrEmpty(submissiontoken) || !_cache.TryGetValue(submissiontoken, out _))
+                if (string.IsNullOrEmpty(request.SubmissionToken) || !_cache.TryGetValue(request.SubmissionToken, out _))
                 {
                     return ApiResponseHelper.Error("Invalid or missing submission token.");
                 }
 
-                var submissionCache = _cache.Get<SubmissionCacheEntry>(submissiontoken);
+                var submissionCache = _cache.Get<SubmissionCacheEntry>(request.SubmissionToken);
                 if (submissionCache == null)
                     return ApiResponseHelper.Error("Invalid or expired submission token.");
 
@@ -682,7 +680,7 @@ namespace UIP_EConsent_API.Controllers
                 var otpKey = $"otp:{submissionCache.FormSubmissionId}";
                 var cachedOtp = _cache.Get<string>(otpKey);
 
-                if (cachedOtp == null || cachedOtp != otp || submissionCache.OtpLogId == null)
+                if (cachedOtp == null || cachedOtp != request.Otp || submissionCache.OtpLogId == null)
                     return ApiResponseHelper.Error("Invalid or expired OTP.");
 
                 // --- CẬP NHẬT TRẠNG THÁI OTP ---
@@ -708,7 +706,7 @@ namespace UIP_EConsent_API.Controllers
                 {
                     ["Status"] = "Confirmed",
                     ["Verified_Date"] = DateTime.UtcNow,
-                    ["Verify"] = verify
+                    ["Verify"] = request.Verify
                 };
 
                 var resultOtpLogItemUpdate = await _sharepointRepository.PutItemAsync<object>(urlOtpLogsUpdate, OtpLogItemUpdate);
@@ -722,7 +720,7 @@ namespace UIP_EConsent_API.Controllers
 
                 // Xóa OTP và token khỏi cache
                 _cache.Remove($"otp:{submissionCache.FormSubmissionId}");
-                _cache.Remove(submissiontoken);
+                _cache.Remove(request.SubmissionToken);
 
                 // --- TRẢ KẾT QUẢ THÀNH CÔNG ---
                 return ApiResponseHelper.OkOrFile(new { });
@@ -1008,5 +1006,17 @@ namespace UIP_EConsent_API.Controllers
 
         [Required(ErrorMessage = "EmailRequest is required.")]
         public SendEmailRequest EmailRequest { get; set; }
+    }
+
+    public class VerifyOtpRequest
+    {
+        [Required(ErrorMessage = "SubmissionToken is required.")]
+        public string SubmissionToken { get; set; }
+
+        [Required(ErrorMessage = "Otp is required.")]
+        public string Otp { get; set; }
+
+        [Required(ErrorMessage = "Verify is required.")]
+        public string Verify { get; set; }
     }
 }
