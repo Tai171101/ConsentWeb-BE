@@ -1,4 +1,6 @@
 ﻿using Newtonsoft.Json;
+using System.Net;
+using System.Net.Mail;
 using System.Text;
 using UIP_EConsent_API.Entities;
 using UIP_EConsent_API.Repositories.Sharepoints;
@@ -63,6 +65,56 @@ namespace UIP_EConsent_API.Repositories.Mails
             catch (HttpRequestException httpEx)
             {
                 Console.WriteLine($"HTTP Error: {httpEx.Message}");
+                return string.Empty;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Unexpected Error: {ex.Message}");
+                return string.Empty;
+            }
+        }
+        public async Task<string> SendEmailSMTPAsync(string receivers, string title, string content)
+        {
+            try
+            {
+                // Cấu hình SMTP (dùng biến môi trường hoặc appsettings)
+                var smtpServer = Environment.GetEnvironmentVariable("SMTP_Server") ?? "smtp.office365.com";
+                var smtpPort = int.TryParse(Environment.GetEnvironmentVariable("SMTP_Port"), out var port) ? port : 587;
+                var smtpUser = Environment.GetEnvironmentVariable("SMTP_User") ?? "no-reply@yourdomain.com";
+                var smtpPass = Environment.GetEnvironmentVariable("SMTP_Pass") ?? "your-app-password";
+
+                using (var smtpClient = new SmtpClient(smtpServer, smtpPort))
+                {
+                    smtpClient.EnableSsl = true;
+                    smtpClient.DeliveryMethod = SmtpDeliveryMethod.Network;
+                    smtpClient.UseDefaultCredentials = false;
+                    smtpClient.Credentials = new NetworkCredential(smtpUser, smtpPass);
+
+                    // Tạo nội dung mail
+                    var mail = new MailMessage
+                    {
+                        From = new MailAddress(smtpUser, "Hệ thống tự động"),
+                        Subject = title,
+                        Body = content,
+                        IsBodyHtml = true,
+                        BodyEncoding = Encoding.UTF8,
+                        SubjectEncoding = Encoding.UTF8
+                    };
+
+                    // Nhiều người nhận (phân tách bằng , hoặc ;)
+                    foreach (var email in receivers.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        mail.To.Add(email.Trim());
+                    }
+
+                    await smtpClient.SendMailAsync(mail);
+                }
+
+                return "OK";
+            }
+            catch (SmtpException smtpEx)
+            {
+                Console.WriteLine($"SMTP Error: {smtpEx.Message}");
                 return string.Empty;
             }
             catch (Exception ex)

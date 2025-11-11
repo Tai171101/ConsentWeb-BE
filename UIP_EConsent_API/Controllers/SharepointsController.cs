@@ -16,6 +16,7 @@ using System.ComponentModel.DataAnnotations;
 using UIP_EConsent_API.Repositories.Mails;
 using UIP_EConsent_API.Entities;
 using UIP_EConsent_API.ViewModels.Common;
+using Newtonsoft.Json;
 
 // For more information on enabling Web API for empty projects, visit https://go.microsoft.com/fwlink/?LinkID=397860
 
@@ -314,18 +315,25 @@ namespace UIP_EConsent_API.Controllers
         // POST api/v1/Sharepoints/results
         [AllowAnonymous]
         [HttpPost("results")]
-        public async Task<IActionResult> SubmitResults([FromBody] FormResultSubmissionRequest request,
+        public async Task<IActionResult> SubmitResults([FromForm] string jsonData,
                                                         [FromForm] List<IFormFile>? files,
                                                         ILogger<SharepointsController> logger)
         {
             try
             {
-                // 1. Kiểm tra model
-                if (!ModelState.IsValid)
-                    return ApiResponseHelper.ValidationError(ModelState.Values
-                        .SelectMany(v => v.Errors)
-                        .Select(e => e.ErrorMessage)
-                        .ToArray());
+                // Parse JSON string -> class
+                var request = JsonConvert.DeserializeObject<FormResultSubmissionRequest>(jsonData);
+
+                if (request == null)
+                {
+                    return ApiResponseHelper.Error("Invalid JSON data.");
+                }
+
+                // Validation theo [Required], [Range], v.v.
+                if (!TryValidateModel(request))
+                {
+                    return ValidationProblem(ModelState);
+                }
 
                 // --- LỚP BẢO VỆ 1: RATE LIMITING ---
                 var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
@@ -782,7 +790,7 @@ namespace UIP_EConsent_API.Controllers
 
                 // Xóa OTP và token khỏi cache
                 _cache.Remove($"otp:{submissionCache.FormSubmissionId}");
-                _cache.Remove(request.SubmissionToken);
+                _cache.Remove($"submission:{request.SubmissionToken}");
 
                 // --- TRẢ KẾT QUẢ THÀNH CÔNG ---
                 return ApiResponseHelper.OkOrFile(new { });
