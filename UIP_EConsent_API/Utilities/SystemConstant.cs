@@ -10,11 +10,12 @@ namespace UIP_EConsent_API.Utilities
     {
         public const int NumberLimitRequestForSubmitted = 5;
         public const int NumberLimitMinuteForSubmissionToken = 30;
-        public const int NumberLimitMinuteForOtpExpiration = 5;
+        public const int NumberLimitMinuteForOtpExpiration = 2;
         public const int NumberLimitMaxResendOtpCount = 5;
         public const int NumberLimitMinOtpInterval = 60;
         public const int NumberLimitMaxUploadFileRetries = 3;
         public const int NumberLimitBaseDelayMsFile = 1000;
+        public const int NumberLimitFileUpload = 1;
 
         // Cấu hình upload file
         public static readonly string[] AllowedExtensions =
@@ -60,7 +61,7 @@ namespace UIP_EConsent_API.Utilities
         };
 
         // Giới hạn kích thước file (tính bằng byte)
-        public const long MaxFileSizeBytes = 10 * 1024 * 1024; // 10 MB
+        public const long MaxFileSizeBytes = 1 * 1024 * 1024; // 1 MB
 
         // Magic bytes (file signature) để xác định loại file thật sự
         public static readonly Dictionary<string, byte[]> FileSignatures = new()

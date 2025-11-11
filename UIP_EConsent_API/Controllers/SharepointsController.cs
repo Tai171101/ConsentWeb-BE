@@ -351,6 +351,9 @@ namespace UIP_EConsent_API.Controllers
                 {
                     return ApiResponseHelper.Error("Invalid or missing submission token.");
                 }
+                // Kiểm tra số lượng file upload
+                if ((files?.Count ?? 0) > SystemConstant.NumberLimitFileUpload)
+                    return ApiResponseHelper.Error("Exceeded the number of files uploaded.");
 
                 // Xóa token ngay sau khi xác thực để chống replay attack
                 _cache.Remove(request.SubmissionToken);
@@ -527,8 +530,7 @@ namespace UIP_EConsent_API.Controllers
                     Email = emailValue,
                     GUID_Submission = request.FormsSubmission.Client_GUID,
                 };
-                _cache.Set(submissionTokenForm, submissionCache, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
-
+                _cache.Set($"submission:{submissionTokenForm}", submissionCache, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
                 // --- Trả về thành công ---
                 return ApiResponseHelper.OkOrFile(new
                 {
@@ -580,12 +582,11 @@ namespace UIP_EConsent_API.Controllers
                 _cache.Set(cacheKey, (hitCount ?? 0) + 1, TimeSpan.FromMinutes(1));
 
                 // --- LỚP BẢO VỆ 2: ONE-TIME TOKEN ---
-                if (string.IsNullOrEmpty(request.SubmissionToken) || !_cache.TryGetValue(request.SubmissionToken, out _))
+                if (string.IsNullOrEmpty(request.SubmissionToken) || !_cache.TryGetValue($"submission:{request.SubmissionToken}", out _))
                 {
                     return ApiResponseHelper.Error("Invalid or missing submission token.");
                 }
-
-                var submissionCache = _cache.Get<SubmissionCacheEntry>(request.SubmissionToken);
+                var submissionCache = _cache.Get<SubmissionCacheEntry>($"submission:{request.SubmissionToken}");
                 if (submissionCache == null)
                     return ApiResponseHelper.Error("Invalid or expired submission token.");
 
@@ -603,7 +604,7 @@ namespace UIP_EConsent_API.Controllers
                 // Tạo object ECW-Otp_Logs
                 var OtpLogItemNew = new System.Text.Json.Nodes.JsonObject
                 {
-                    ["Form_Submission_Id"] = submissionCache.FormSubmissionId,
+                    ["Form_Submission_IdId"] = submissionCache.FormSubmissionId,
                     ["Form_Submission_IdValue"] = submissionCache.FormSubmissionId,
                     ["Status"] = "Pending",
                     ["Otp_Type"] = "Submit",
@@ -664,7 +665,7 @@ namespace UIP_EConsent_API.Controllers
                         submissionCache.OtpRequestCount++;
                         submissionCache.Status = "OtpSent";
                         submissionCache.LastOtpSentTime = DateTime.UtcNow;
-                        _cache.Set(request.SubmissionToken, submissionCache,
+                        _cache.Set($"submission:{request.SubmissionToken}", submissionCache,
                             TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
 
                     }
@@ -728,12 +729,12 @@ namespace UIP_EConsent_API.Controllers
                 _cache.Set(cacheKey, (hitCount ?? 0) + 1, TimeSpan.FromMinutes(1));
 
                 // --- LỚP BẢO VỆ 2: ONE-TIME TOKEN ---
-                if (string.IsNullOrEmpty(request.SubmissionToken) || !_cache.TryGetValue(request.SubmissionToken, out _))
+                if (string.IsNullOrEmpty(request.SubmissionToken) || !_cache.TryGetValue($"submission:{request.SubmissionToken}", out _))
                 {
                     return ApiResponseHelper.Error("Invalid or missing submission token.");
                 }
 
-                var submissionCache = _cache.Get<SubmissionCacheEntry>(request.SubmissionToken);
+                var submissionCache = _cache.Get<SubmissionCacheEntry>($"submission:{request.SubmissionToken}");
                 if (submissionCache == null)
                     return ApiResponseHelper.Error("Invalid or expired submission token.");
 
