@@ -370,6 +370,25 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
             return await ProcessResponse<T>(response);
         }
 
+        public async Task<ApiResult<T>> UploadAttachmentAsync<T>(
+            string listUrl, int itemId, string fileName, byte[] fileContent)
+        {
+            var accessToken = await GetAccessToken();
+            var client = _httpClientFactory.CreateClient();
+            client.BaseAddress = new Uri(_configuration["ApiSettings:GatewayAddress"]);
+            client.DefaultRequestHeaders.Add("Accept", "application/json;odata=verbose");
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+
+            var uploadUrl = $"{listUrl}({itemId})/AttachmentFiles/add(FileName='{Uri.EscapeDataString(fileName)}')";
+
+            using var content = new ByteArrayContent(fileContent);
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+
+            var response = await client.PostAsync(uploadUrl, content);
+
+            return await ProcessResponse<T>(response);
+        }
+
         public async Task<ApiResult<T>> PostItemAsync<T>(string url, JsonObject item)
         {
             var accessToken = await GetAccessToken();

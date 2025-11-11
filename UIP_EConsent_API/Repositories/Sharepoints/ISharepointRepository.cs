@@ -47,6 +47,7 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
         Task<ApiResult<T>> PostItemsAsync<T>(string url, List<JsonObject> items);
         Task<ApiResult<object>> PostItemsAsyncFixMultiSave(string listName, List<JsonObject> items);
         Task<ApiResult<T>> PostFileAsync<T>(string url, IFormFile file);
+        Task<ApiResult<T>> UploadAttachmentAsync<T>(string listUrl, int itemId, string fileName, byte[] fileContent);
         Task<ApiResult<T>> PutItemAsync<T>(string url, JsonObject item);
         Task<ApiResult<T>> PutFileAsync<T>(string url, IFormFile file);
         Task<ApiResult<T>> DeleteItemAsync<T>(string url);

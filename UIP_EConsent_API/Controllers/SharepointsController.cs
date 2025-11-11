@@ -314,7 +314,9 @@ namespace UIP_EConsent_API.Controllers
         // POST api/v1/Sharepoints/results
         [AllowAnonymous]
         [HttpPost("results")]
-        public async Task<IActionResult> SubmitResults([FromBody] FormResultSubmissionRequest request, ILogger<SharepointsController> logger)
+        public async Task<IActionResult> SubmitResults([FromBody] FormResultSubmissionRequest request,
+                                                        [FromForm] List<IFormFile>? files,
+                                                        ILogger<SharepointsController> logger)
         {
             try
             {
@@ -445,6 +447,65 @@ namespace UIP_EConsent_API.Controllers
                         // Lưu fields và consents vào SharePoint
                         var fieldResponse = await _sharepointRepository.PostItemsAsyncFixMultiSave(urlFormFieldsSubmission, fieldItems);
                         var consentResponse = await _sharepointRepository.PostItemsAsyncFixMultiSave(urlFormConsentsSubmission, consentItems);
+
+                        // Upload attachments
+                        if (files != null && files.Count > 0)
+                        {
+                            var urlFormsAttachments = "_api/web/lists/getbytitle('ECW-Attachments')/items";
+
+                            foreach (var file in files)
+                            {
+                                if (file == null || file.Length == 0)
+                                    continue; // bỏ qua file trống
+                                if (!FileValidationHelper.IsValidFile(file, out var error))
+                                {
+                                    logger.LogWarning("File validation failed for {FileName}: {Error}", file.FileName, error);
+                                    return ApiResponseHelper.Error(error);
+                                }
+                                var extension = Path.GetExtension(file.FileName)?.ToLowerInvariant();
+                                var sizeInMB = Math.Round(file.Length / (1024.0 * 1024.0), 2);
+                                // Tạo object Attachments
+                                var attachmentItem = new System.Text.Json.Nodes.JsonObject
+                                {
+                                    ["Title"] = request.FormsSubmission.Client_GUID,
+                                    ["Form_Submission_IdId"] = submissionId,
+                                    ["Form_Submission_IDValue"] = submissionId,
+                                    ["FileName"] = file.FileName,
+                                    ["FileType"] = extension,
+                                    ["FileSize"] = sizeInMB,
+                                    ["GUID_Submission"] = request.FormsSubmission.Client_GUID,
+                                    ["IsDeleted"] = "No"
+                                };
+                                var resultAttachmentItem = await _sharepointRepository.PostItemAsync<object>(urlFormsAttachments, attachmentItem);
+                                if (!resultAttachmentItem.IsSuccessed)
+                                {
+                                    return ApiResponseHelper.Error(resultAttachmentItem.ResultObj ?? "Error while creating attachment.");
+                                }
+
+                                int? attachmentID = null;
+
+                                if (resultAttachmentItem.ResultObj != null)
+                                {
+                                    var jsonStringItemAttachment = resultAttachmentItem.ResultObj.ToString();
+                                    if (!string.IsNullOrWhiteSpace(jsonStringItemAttachment))
+                                    {
+                                        attachmentID = ExtractIdFromJson(jsonStringItemAttachment);
+
+                                        var uploadResult = await UploadAttachmentsAsync(
+                                            urlFormsAttachments,
+                                            attachmentID.Value,
+                                            new List<IFormFile> { file },
+                                            logger
+                                        );
+                                        // Nếu có lỗi upload, vẫn trả về thành công nhưng thông báo file lỗi
+                                        if (uploadResult is BadRequestObjectResult)
+                                        {
+                                            return uploadResult;
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         if (!fieldResponse.IsSuccessed || !consentResponse.IsSuccessed)
                         {
@@ -980,6 +1041,92 @@ namespace UIP_EConsent_API.Controllers
             if ((DateTime.UtcNow - submission.LastOtpSentTime) < minInterval)
                 return false;
             return true;
+        }
+        private async Task<IActionResult> UploadAttachmentsAsync(string listUrl, int itemId,
+                                                                List<IFormFile> files, ILogger logger,
+                                                                int maxRetries = SystemConstant.NumberLimitMaxUploadFileRetries,
+                                                                int baseDelayMs = SystemConstant.NumberLimitBaseDelayMsFile)
+        {
+            if (files == null || files.Count == 0)
+            {
+                return ApiResponseHelper.OkOrFile("No attachments to upload");
+            }
+
+            // Nếu chỉ có 1 file -> upload tuần tự (tránh overhead Task.WhenAll)
+            if (files.Count == 1)
+            {
+                var singleFile = files[0];
+                var result = await UploadAttachmentWithRetryAsync(listUrl, itemId, singleFile, logger, maxRetries, baseDelayMs);
+
+                if (!result.IsSuccessed)
+                {
+                    logger.LogWarning("Failed to upload file '{FileName}': {Message}", singleFile.FileName, result.Message);
+                    return ApiResponseHelper.Error($"Failed to upload {singleFile.FileName}: {result.Message}");
+                }
+
+                return ApiResponseHelper.OkOrFile($"Uploaded '{singleFile.FileName}' successfully");
+            }
+            // Tạo các task song song cho từng file
+            var uploadTasks = files.Select(file =>
+                UploadAttachmentWithRetryAsync(listUrl, itemId, file, logger, maxRetries, baseDelayMs)
+            ).ToList();
+
+            var results = await Task.WhenAll(uploadTasks);
+
+            // Lọc ra các file thất bại
+            var failedFiles = results
+                .Where(r => !r.IsSuccessed)
+                .Select(r => r.Message)
+                .ToList();
+
+            if (failedFiles.Count > 0)
+            {
+                logger.LogWarning("Some attachments failed to upload: {Files}", string.Join(", ", failedFiles));
+                return ApiResponseHelper.Error($"Some attachments failed: {string.Join(", ", failedFiles)}");
+            }
+
+            //logger.LogInformation("All attachments uploaded successfully for item {ItemId}", itemId);
+            return ApiResponseHelper.OkOrFile("All attachments uploaded successfully");
+        }
+
+        // Retry từng file với exponential backoff
+        private async Task<ApiResult<object>> UploadAttachmentWithRetryAsync(
+            string listUrl, int itemId, IFormFile file, ILogger logger,
+            int maxRetries, int baseDelayMs)
+        {
+            for (int attempt = 1; attempt <= maxRetries; attempt++)
+            {
+                try
+                {
+                    using var ms = new MemoryStream();
+                    await file.CopyToAsync(ms);
+                    var fileBytes = ms.ToArray();
+
+                    var result = await _sharepointRepository.UploadAttachmentAsync<object>(
+                        listUrl, itemId, file.FileName, fileBytes);
+
+                    if (result.IsSuccessed)
+                    {
+                        //logger.LogInformation("Uploaded '{FileName}' successfully (attempt {Attempt})", file.FileName, attempt);
+                        return result;
+                    }
+
+                    logger.LogWarning("Failed to upload '{FileName}' (attempt {Attempt}): {Message}",
+                        file.FileName, attempt, result.Message);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Exception while uploading '{FileName}' (attempt {Attempt})", file.FileName, attempt);
+                }
+
+                if (attempt < maxRetries)
+                {
+                    int delay = baseDelayMs * (int)Math.Pow(2, attempt - 1); // exponential backoff
+                    await Task.Delay(delay);
+                }
+            }
+
+            return new ApiErrorResult<object>($"Failed to upload {file.FileName} after {maxRetries} attempts");
         }
     }
 
