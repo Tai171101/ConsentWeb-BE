@@ -315,6 +315,7 @@ namespace UIP_EConsent_API.Controllers
         // POST api/v1/Sharepoints/results
         [AllowAnonymous]
         [HttpPost("results")]
+        [Consumes("multipart/form-data")]
         public async Task<IActionResult> SubmitResults([FromForm] string jsonData,
                                                         [FromForm] List<IFormFile>? files,
                                                         ILogger<SharepointsController> logger)
@@ -368,6 +369,7 @@ namespace UIP_EConsent_API.Controllers
 
                 // --- XỬ LÝ LƯU DỮ LIỆU ---
                 string emailValue = string.Empty;
+                string displayNameValue = string.Empty;
                 var urlFormsSubmissions = "_api/web/lists/getbytitle('ECW-Form_Submissions')/items";
                 var urlFormFieldsSubmission = "ECW-Field_Submissions";
                 var urlFormConsentsSubmission = "ECW-Consent_Submissions";
@@ -388,6 +390,7 @@ namespace UIP_EConsent_API.Controllers
                     ["GUID_Form"] = request.FormsSubmission.GUID_Form,
                     ["QRCode"] = request.FormsSubmission.QRCode,
                     ["Is_Deleted"] = "No",
+                    ["Is_Created_PDF"] = "No",
                     ["Status"] = "Active",
                     ["Otp_Status"] = "Pending",
                     ["Form_IdId"] = request.FormsSubmission.ID,
@@ -435,6 +438,7 @@ namespace UIP_EConsent_API.Controllers
                         }).ToList();
 
                         emailValue = fieldItems.FirstOrDefault(f => f["Field_Key"]?.ToString() == "Email")?["Field_Value_Text"]?.ToString();
+                        displayNameValue = fieldItems.FirstOrDefault(f => f["Field_Key"]?.ToString() == "FullName")?["Field_Value_Text"]?.ToString();
 
                         // --- XỬ LÝ CONSENT ITEMS ---
                         var consentItems = request.FormConsentsData.Select(c => new JsonObject
@@ -457,7 +461,20 @@ namespace UIP_EConsent_API.Controllers
 
                         // Lưu fields và consents vào SharePoint
                         var fieldResponse = await _sharepointRepository.PostItemsAsyncFixMultiSave(urlFormFieldsSubmission, fieldItems);
+                        if (!fieldResponse.IsSuccessed)
+                        {
+                            logger.LogError("Error saving to SharePoint. FieldResponse: {Field}",
+                                JsonConvert.SerializeObject(fieldResponse));
+                            return ApiResponseHelper.Error("Error while saving Fields.");
+                        }
+
                         var consentResponse = await _sharepointRepository.PostItemsAsyncFixMultiSave(urlFormConsentsSubmission, consentItems);
+                        if (!consentResponse.IsSuccessed)
+                        {
+                            logger.LogError("Error saving to SharePoint. ConsentResponse: {Consent}",
+                                JsonConvert.SerializeObject(consentResponse));
+                            return ApiResponseHelper.Error("Error while saving Consents.");
+                        }
 
                         // Upload attachments
                         if (files != null && files.Count > 0)
@@ -480,7 +497,7 @@ namespace UIP_EConsent_API.Controllers
                                 {
                                     ["Title"] = request.FormsSubmission.Client_GUID,
                                     ["Form_Submission_IdId"] = submissionId,
-                                    ["Form_Submission_IDValue"] = submissionId,
+                                    ["Form_Submission_IdValue"] = submissionId,
                                     ["FileName"] = file.FileName,
                                     ["FileType"] = extension,
                                     ["FileSize"] = sizeInMB,
@@ -536,6 +553,7 @@ namespace UIP_EConsent_API.Controllers
                 {
                     FormSubmissionId = (int)submissionId,
                     Email = emailValue,
+                    FullName = displayNameValue,
                     GUID_Submission = request.FormsSubmission.Client_GUID,
                 };
                 _cache.Set($"submission:{submissionTokenForm}", submissionCache, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
@@ -619,7 +637,8 @@ namespace UIP_EConsent_API.Controllers
                     ["Otp_Code"] = otp,
                     ["Sent_Date"] = DateTime.UtcNow,
                     ["GUID_Submission"] = submissionCache.GUID_Submission,
-                    ["Email"] = submissionCache.Email
+                    ["Email"] = submissionCache.Email,
+                    ["FullName"] = submissionCache.FullName
                 };
                 var resultOtpLogItemNew = await _sharepointRepository.PostItemAsync<object>(urlOtpLogsNew, OtpLogItemNew);
                 if (!resultOtpLogItemNew.IsSuccessed)
@@ -754,6 +773,9 @@ namespace UIP_EConsent_API.Controllers
                     return ApiResponseHelper.Error("Invalid or expired OTP.");
 
                 // --- CẬP NHẬT TRẠNG THÁI OTP ---
+                var urlFormsSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items({submissionCache.FormSubmissionId})";
+                var urlOtpLogsUpdate = $"_api/web/lists/getbytitle('ECW-Otp_Logs')/items({submissionCache.OtpLogId})";
+                var urlCreateTrigger = "_api/web/lists/getbytitle('ECW-CreateTriggers')/items";
 
                 // Tạo object submission
                 var submissionItem = new System.Text.Json.Nodes.JsonObject
@@ -762,15 +784,12 @@ namespace UIP_EConsent_API.Controllers
                     ["Otp"] = cachedOtp,
                     ["Confirmed_At"] = DateTime.UtcNow
                 };
-                var urlFormsSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items({submissionCache.FormSubmissionId})";
                 var resultSubmissionItem = await _sharepointRepository.PutItemAsync<object>(urlFormsSubmissions, submissionItem);
                 if (!resultSubmissionItem.IsSuccessed)
                 {
                     return ApiResponseHelper.Error(resultSubmissionItem.ResultObj ?? "Error while updating submission.");
                 }
 
-
-                var urlOtpLogsUpdate = $"_api/web/lists/getbytitle('ECW-Otp_Logs')/items({submissionCache.OtpLogId})";
                 // Tạo object ECW-Otp_Logs
                 var OtpLogItemUpdate = new System.Text.Json.Nodes.JsonObject
                 {
@@ -783,6 +802,20 @@ namespace UIP_EConsent_API.Controllers
                 if (!resultOtpLogItemUpdate.IsSuccessed)
                 {
                     return ApiResponseHelper.Error(resultOtpLogItemUpdate.ResultObj ?? "Error while updating Otp Log.");
+                }
+                // Tạo object CreateTrigger
+                var createTriggerItem = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["Title"] = submissionCache.FormSubmissionId,
+                    ["Form_Submission_IdValue"] = submissionCache.FormSubmissionId,
+                    ["Trigger_Type"] = "Email Success And PDF",
+                    ["Status"] = "Dev"
+                };
+
+                var resultCreateTriggerItem = await _sharepointRepository.PostItemAsync<object>(urlCreateTrigger, createTriggerItem);
+                if (!resultCreateTriggerItem.IsSuccessed)
+                {
+                    return ApiResponseHelper.Error(resultCreateTriggerItem.ResultObj ?? "Error while creating item CreateTriggers.");
                 }
 
                 // --- XÁC THỰC THÀNH CÔNG ---
