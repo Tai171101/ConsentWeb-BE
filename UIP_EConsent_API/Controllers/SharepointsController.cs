@@ -17,6 +17,7 @@ using UIP_EConsent_API.Repositories.Mails;
 using UIP_EConsent_API.Entities;
 using UIP_EConsent_API.ViewModels.Common;
 using Newtonsoft.Json;
+using System.Text;
 
 // For more information on enabling Web API for empty projects, visit https://go.microsoft.com/fwlink/?LinkID=397860
 
@@ -554,7 +555,10 @@ namespace UIP_EConsent_API.Controllers
                     FormSubmissionId = (int)submissionId,
                     Email = emailValue,
                     FullName = displayNameValue,
+                    Language = lang,
                     GUID_Submission = request.FormsSubmission.Client_GUID,
+                    GUID_Form = request.FormsSubmission.GUID_Form,
+                    DepartmentName = request.FormsSubmission.Department_Name
                 };
                 _cache.Set($"submission:{submissionTokenForm}", submissionCache, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
                 // --- Trả về thành công ---
@@ -627,6 +631,8 @@ namespace UIP_EConsent_API.Controllers
 
                 // --- SINH OTP ---
                 var otp = new Random().Next(1000, 10000).ToString();
+                var templateIdOtpVI = "OTP_CONFIRM_VI";
+                var templateIdOtpEN = "OTP_CONFIRM_EN";
                 // Tạo object ECW-Otp_Logs
                 var OtpLogItemNew = new System.Text.Json.Nodes.JsonObject
                 {
@@ -682,6 +688,45 @@ namespace UIP_EConsent_API.Controllers
                                 return ApiResponseHelper.Error(resultOtpLogItemUpdate.ResultObj ?? "Error while updating Otp Log.");
                             }
                         }
+                        var templateIdSelected = submissionCache.Language == "vi" ? templateIdOtpVI : templateIdOtpEN;
+                        var urlTemplateEmail = $"_api/web/lists/getbytitle('ECW-EmailTemplate')/items?$select=*&$filter=Status eq 'Active' and TemplateID eq '{templateIdSelected}'";
+                        // 1. Lấy template từ SharePoint
+                       /* var templateResult = await GetPublicDataAsync(urlTemplateEmail);
+                        var firstTemplateResult = (templateResult as System.Collections.IEnumerable)?
+                                .Cast<EmailTemplate>()
+                                .FirstOrDefault();
+
+                        // FE Base URL
+                        var feBase = _configuration["AppSettings:FrontendBaseUrl"];
+
+                        // Build FE link cho email
+                        var verifyLink = $"{feBase}/otp-verify"
+                                    + $"?guid={submissionCache.GUID_Form}"
+                                    + $"&dept={submissionCache.DepartmentName}"
+                                    + $"&email={submissionCache.Email}"
+                                    + $"&submissiontoken={submissionCache.GUID_Submission}"
+                                    + $"&otp={otp}"
+                                    + $"&verify=link";
+
+                        // Object data param (dictionary)
+                        var dataParams = new Dictionary<string, string>
+                        {
+                            { "UserName", submissionCache.FullName },
+                            { "OtpCode", otp },
+                            { "Link", verifyLink }
+                        };
+                        // Tách params thành array key
+                        var keyParams = firstTemplateResult.Params.Split(',', StringSplitOptions.RemoveEmptyEntries);
+                        var htmlTemplateSBuider = new StringBuilder(firstTemplateResult.Template);
+                        // Thay thế data param vào template
+                        foreach (var key in keyParams)
+                        {
+                            if (dataParams.TryGetValue(key, out var value))
+                            {
+                                htmlTemplateSBuider.Replace($"{{{key}}}", value);
+                            }
+                        }
+                        htmlTemplateSBuider.ToString();*/
 
 
                         // --- CẬP NHẬT TRẠNG THÁI OTP ---
@@ -806,7 +851,7 @@ namespace UIP_EConsent_API.Controllers
                 // Tạo object CreateTrigger
                 var createTriggerItem = new System.Text.Json.Nodes.JsonObject
                 {
-                    ["Title"] = submissionCache.FormSubmissionId,
+                    ["Title"] = submissionCache.FormSubmissionId.ToString(),
                     ["Form_Submission_IdValue"] = submissionCache.FormSubmissionId,
                     ["Trigger_Type"] = "Email Success And PDF",
                     ["Status"] = "Dev"
