@@ -16,6 +16,7 @@ namespace UIP_EConsent_API.Models
         public string? Default_Value { get; set; }
         public string? Field_Desc { get; set; }
         public string? Field_Valid_Input { get; set; }
+        public string? DefaultSelected { get; set; }
 
         [JsonConverter(typeof(YesNoStringToBoolConverter))]
         public bool IsInputCheckEmail { get; set; }
