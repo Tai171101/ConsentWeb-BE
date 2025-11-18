@@ -9,8 +9,9 @@ namespace UIP_EConsent_API.Utilities
     public static class SystemConstant
     {
         public const int NumberLimitRequestForSubmitted = 10;
-        public const int NumberLimitMinuteForSubmissionToken = 30;
-        public const int NumberLimitMinuteForOtpExpiration = 2;
+        public const int NumberLimitMinuteForGetFormToken = 30;
+        public const int NumberLimitMinuteForSubmissionToken = 15;
+        public const int NumberLimitMinuteForOtpExpiration = 15;
         public const int NumberLimitMaxResendOtpCount = 5;
         public const int NumberLimitMinOtpInterval = 60;
         public const int NumberLimitMaxUploadFileRetries = 3;

@@ -107,7 +107,7 @@ namespace UIP_EConsent_API.Controllers
                     submissionToken = Guid.NewGuid().ToString();
 
                     // 3. Lưu token vào cache, cho phép tồn tại trong n phút
-                    _cache.Set(submissionToken, true, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
+                    _cache.Set(submissionToken, true, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForGetFormToken));
 
                     var urlFormFields = $"_api/web/lists/getbytitle('ECW-Form_Fields')/items?$select=*&$filter=Form_Id eq {rawForm.ID} and Status eq 'Active'";
                     var urlFormConsents = $"_api/web/lists/getbytitle('ECW-Form_Consents')/items?$select=*&$filter=Form_Id eq {rawForm.ID} and Status eq 'Active'";
@@ -287,7 +287,7 @@ namespace UIP_EConsent_API.Controllers
                 var submissionToken = Guid.NewGuid().ToString();
 
                 // 3. Lưu token vào cache, tồn tại trong n phút
-                _cache.Set(submissionToken, true, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
+                _cache.Set(submissionToken, true, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForGetFormToken));
 
                 // 4. Nếu dữ liệu là file, trả trực tiếp
                 if (datasResult is byte[] fileBytes)
@@ -568,7 +568,8 @@ namespace UIP_EConsent_API.Controllers
                     Language = lang,
                     GUID_Submission = request.FormsSubmission.Client_GUID,
                     GUID_Form = request.FormsSubmission.GUID_Form,
-                    DepartmentName = request.FormsSubmission.Department_Name
+                    DepartmentName = request.FormsSubmission.Department_Name,
+                    ExpireAt = DateTime.UtcNow.AddMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken)
                 };
                 _cache.Set($"submission:{submissionTokenForm}", submissionCache, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
                 // --- Trả về thành công ---
@@ -640,35 +641,36 @@ namespace UIP_EConsent_API.Controllers
                 var urlOtpLogsNew = "_api/web/lists/getbytitle('ECW-Otp_Logs')/items";
 
                 // --- SINH OTP ---
-                var otp = new Random().Next(1000, 10000).ToString();
-                // Tạo object ECW-Otp_Logs
-                var OtpLogItemNew = new System.Text.Json.Nodes.JsonObject
-                {
-                    ["Form_Submission_IdId"] = submissionCache.FormSubmissionId,
-                    ["Form_Submission_IdValue"] = submissionCache.FormSubmissionId,
-                    ["Status"] = "Pending",
-                    ["Otp_Type"] = "Submit",
-                    ["Otp_Code"] = otp,
-                    ["Sent_Date"] = DateTime.UtcNow,
-                    ["GUID_Submission"] = submissionCache.GUID_Submission,
-                    ["Email"] = submissionCache.Email,
-                    ["FullName"] = submissionCache.FullName
-                };
-                var resultOtpLogItemNew = await _sharepointRepository.PostItemAsync<object>(urlOtpLogsNew, OtpLogItemNew);
-                if (!resultOtpLogItemNew.IsSuccessed)
-                {
-                    return ApiResponseHelper.Error(resultOtpLogItemNew.ResultObj ?? "Error while creating Otp Log.");
-                }
                 int? optLogId = null;
-
-                if (resultOtpLogItemNew.ResultObj != null)
+                if (submissionCache.OtpLogId == null)
                 {
-                    var jsonString = resultOtpLogItemNew.ResultObj.ToString();
-                    if (!string.IsNullOrWhiteSpace(jsonString))
+                    var otp = new Random().Next(1000, 10000).ToString();
+                    // Tạo object ECW-Otp_Logs nếu chưa tạo
+                    var OtpLogItemNew = new System.Text.Json.Nodes.JsonObject
                     {
-                        optLogId = ExtractIdFromJson(jsonString);
-                        if (submissionCache.OtpLogId == null)
+                        ["Form_Submission_IdId"] = submissionCache.FormSubmissionId,
+                        ["Form_Submission_IdValue"] = submissionCache.FormSubmissionId,
+                        ["Status"] = "Pending",
+                        ["Otp_Type"] = "Submit",
+                        ["Otp_Code"] = otp,
+                        ["Sent_Date"] = DateTime.UtcNow,
+                        ["GUID_Submission"] = submissionCache.GUID_Submission,
+                        ["Email"] = submissionCache.Email,
+                        ["FullName"] = submissionCache.FullName
+                    };
+                    var resultOtpLogItemNew = await _sharepointRepository.PostItemAsync<object>(urlOtpLogsNew, OtpLogItemNew);
+                    if (!resultOtpLogItemNew.IsSuccessed)
+                    {
+                        return ApiResponseHelper.Error(resultOtpLogItemNew.ResultObj ?? "Error while creating Otp Log.");
+                    }
+
+                    if (resultOtpLogItemNew.ResultObj != null)
+                    {
+                        var jsonString = resultOtpLogItemNew.ResultObj.ToString();
+                        if (!string.IsNullOrWhiteSpace(jsonString))
                         {
+                            optLogId = ExtractIdFromJson(jsonString);
+
                             // Tạo object submission
                             var submissionItem = new System.Text.Json.Nodes.JsonObject
                             {
@@ -681,102 +683,98 @@ namespace UIP_EConsent_API.Controllers
                             {
                                 return ApiResponseHelper.Error(resultSubmissionItem.ResultObj ?? "Error while updating submission.");
                             }
-                        }
-                        else
-                        {
-                            var urlOtpLogsUpdate = $"_api/web/lists/getbytitle('ECW-Otp_Logs')/items({submissionCache.OtpLogId})";
-                            // Tạo object ECW-Otp_Logs
-                            var OtpLogItemUpdate = new System.Text.Json.Nodes.JsonObject
-                            {
-                                ["Status"] = "Expired"
-                            };
 
-                            var resultOtpLogItemUpdate = await _sharepointRepository.PutItemAsync<object>(urlOtpLogsUpdate, OtpLogItemUpdate);
-                            if (!resultOtpLogItemUpdate.IsSuccessed)
+                            // --- CẬP NHẬT TRẠNG THÁI OTP ---
+
+                            submissionCache.OtpLogId = optLogId;
+                            submissionCache.OtpRequestCount++;
+                            submissionCache.Status = "OtpSent";
+                            submissionCache.LastOtpSentTime = DateTime.UtcNow;
+                            var remaining = submissionCache.ExpireAt - DateTime.UtcNow;
+                            if (remaining > TimeSpan.Zero)
                             {
-                                return ApiResponseHelper.Error(resultOtpLogItemUpdate.ResultObj ?? "Error while updating Otp Log.");
+                                _cache.Set($"submission:{request.SubmissionToken}", submissionCache, remaining);
+                                _cache.Set($"otp:{submissionCache.FormSubmissionId}", otp, remaining);
                             }
+                            //_cache.Set($"submission:{request.SubmissionToken}", submissionCache,
+                            //    TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
+
                         }
-                        var templateIdSelected = "OTP_CONFIRM";
-                        var urlTemplateEmail = $"_api/web/lists/getbytitle('ECW-EmailTemplate')/items?$select=*&$filter=Status eq 'Active' and TemplateID eq '{templateIdSelected}'";
-                        // 1. Lấy template từ SharePoint
-                        /* var templateResult = await GetPublicDataAsync(urlTemplateEmail);
-                         var firstTemplateResult = (templateResult as System.Collections.IEnumerable)?
-                                 .Cast<EmailTemplate>()
-                                 .FirstOrDefault();
-
-                         // FE Base URL
-                         var feBase = _configuration["AppSettings:FrontendBaseUrl"];
-
-                         // Build FE link cho email
-                         var verifyLink = $"{feBase}/otp-verify"
-                                     + $"?lang={submissionCache.Language}"
-                                     + $"&guid={submissionCache.GUID_Form}"
-                                     + $"&dept={submissionCache.DepartmentName}"
-                                     + $"&email={submissionCache.Email}"
-                                     + $"&submissiontoken={submissionCache.GUID_Submission}"
-                                     + $"&otp={otp}"
-                                     + $"&verify=link";
-
-                         // Object data param (dictionary)
-                         var dataParams = new Dictionary<string, string>
-                         {
-                             { "UserName", submissionCache.FullName },
-                             { "OtpCode", otp },
-                             { "Link", verifyLink }
-                         };
-                         // Tách params thành array key
-                         var keyParams = firstTemplateResult.Params.Split(',', StringSplitOptions.RemoveEmptyEntries);
-                         var htmlTemplateSBuider = new StringBuilder(firstTemplateResult.Template);
-                         // Thay thế data param vào template
-                         foreach (var key in keyParams)
-                         {
-                             if (dataParams.TryGetValue(key, out var value))
-                             {
-                                 htmlTemplateSBuider.Replace($"{{{key}}}", value);
-                             }
-                         }
-                         htmlTemplateSBuider.ToString();
-
-                        // Tạo object CreateTrigger Demo email OTP
-                        var createTriggerItem = new System.Text.Json.Nodes.JsonObject
-                        {
-                            ["Title"] = submissionCache.FormSubmissionId.ToString(),
-                            ["Form_Submission_IdValue"] = submissionCache.FormSubmissionId,
-                            ["Trigger_Type"] = "Demo Otp",
-                            ["Status"] = "Dev"
-                        };
-
-                        var urlCreateTrigger = "_api/web/lists/getbytitle('ECW-CreateTriggers')/items";
-                        var resultCreateTriggerItem = await _sharepointRepository.PostItemAsync<object>(urlCreateTrigger, createTriggerItem);
-                        if (!resultCreateTriggerItem.IsSuccessed)
-                        {
-                            return ApiResponseHelper.Error(resultCreateTriggerItem.ResultObj ?? "Error while creating item CreateTriggers.");
-                        }*/
-
-                        // --- CẬP NHẬT TRẠNG THÁI OTP ---
-
-                        _cache.Set($"otp:{submissionCache.FormSubmissionId}", otp,
-                            TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForOtpExpiration));
-                        submissionCache.OtpLogId = optLogId;
-                        submissionCache.OtpRequestCount++;
-                        submissionCache.Status = "OtpSent";
-                        submissionCache.LastOtpSentTime = DateTime.UtcNow;
-                        _cache.Set($"submission:{request.SubmissionToken}", submissionCache,
-                            TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
-
                     }
                 }
-                if (optLogId == null)
+
+                if (optLogId == null && submissionCache.OtpLogId == null)
                 {
                     return ApiResponseHelper.Error("Cannot get created item ID from SharePoint response");
                 }
+
+                if (!_cache.TryGetValue($"otp:{submissionCache.FormSubmissionId}", out string otpResponse))
+                {
+                    return ApiResponseHelper.Error("Invalid or missing otp.");
+                }
+
+                var templateIdSelected = "OTP_CONFIRM";
+                var urlTemplateEmail = $"_api/web/lists/getbytitle('ECW-EmailTemplate')/items?$select=*&$filter=Status eq 'Active' and TemplateID eq '{templateIdSelected}'";
+                // 1. Lấy template từ SharePoint
+                /* var templateResult = await GetPublicDataAsync(urlTemplateEmail);
+                 var firstTemplateResult = (templateResult as System.Collections.IEnumerable)?
+                         .Cast<EmailTemplate>()
+                         .FirstOrDefault();
+
+                 // FE Base URL
+                 var feBase = _configuration["AppSettings:FrontendBaseUrl"];
+
+                 // Build FE link cho email
+                 var verifyLink = $"{feBase}/otp-verify"
+                             + $"?lang={submissionCache.Language}"
+                             + $"&guid={submissionCache.GUID_Form}"
+                             + $"&dept={submissionCache.DepartmentName}"
+                             + $"&email={submissionCache.Email}"
+                             + $"&submissiontoken={submissionCache.GUID_Submission}"
+                             + $"&otp={otpResponse}"
+                             + $"&verify=link";
+
+                 // Object data param (dictionary)
+                 var dataParams = new Dictionary<string, string>
+                 {
+                     { "UserName", submissionCache.FullName },
+                     { "OtpCode", otpResponse },
+                     { "Link", verifyLink }
+                 };
+                 // Tách params thành array key
+                 var keyParams = firstTemplateResult.Params.Split(',', StringSplitOptions.RemoveEmptyEntries);
+                 var htmlTemplateSBuider = new StringBuilder(firstTemplateResult.Template);
+                 // Thay thế data param vào template
+                 foreach (var key in keyParams)
+                 {
+                     if (dataParams.TryGetValue(key, out var value))
+                     {
+                         htmlTemplateSBuider.Replace($"{{{key}}}", value);
+                     }
+                 }
+                 htmlTemplateSBuider.ToString();
+
+                // Tạo object CreateTrigger Demo email OTP
+                var createTriggerItem = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["Title"] = submissionCache.FormSubmissionId.ToString(),
+                    ["Form_Submission_IdValue"] = submissionCache.FormSubmissionId,
+                    ["Trigger_Type"] = "Demo Otp",
+                    ["Status"] = "Dev"
+                };
+
+                var urlCreateTrigger = "_api/web/lists/getbytitle('ECW-CreateTriggers')/items";
+                var resultCreateTriggerItem = await _sharepointRepository.PostItemAsync<object>(urlCreateTrigger, createTriggerItem);
+                if (!resultCreateTriggerItem.IsSuccessed)
+                {
+                    return ApiResponseHelper.Error(resultCreateTriggerItem.ResultObj ?? "Error while creating item CreateTriggers.");
+                }*/
 
                 // --- TRẢ KẾT QUẢ THÀNH CÔNG ---
                 return ApiResponseHelper.OkOrFile(new
                 {
                     SubmissionToken = request.SubmissionToken,
-                    OTPTest = otp
+                    OTPTest = otpResponse
                 });
             }
 
@@ -839,8 +837,11 @@ namespace UIP_EConsent_API.Controllers
                 var otpKey = $"otp:{submissionCache.FormSubmissionId}";
                 var cachedOtp = _cache.Get<string>(otpKey);
 
-                if (cachedOtp == null || cachedOtp != request.Otp || submissionCache.OtpLogId == null)
-                    return ApiResponseHelper.Error("Invalid or expired OTP.");
+                if (cachedOtp == null || submissionCache.OtpLogId == null)
+                    return ApiResponseHelper.Error("OTP code expired.");
+
+                if (cachedOtp != request.Otp)
+                    return ApiResponseHelper.Error("Invalid OTP code.");
 
                 // --- CẬP NHẬT TRẠNG THÁI OTP ---
                 var urlFormsSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items({submissionCache.FormSubmissionId})";
@@ -879,7 +880,7 @@ namespace UIP_EConsent_API.Controllers
                     ["Title"] = submissionCache.FormSubmissionId.ToString(),
                     ["Form_Submission_IdValue"] = submissionCache.FormSubmissionId,
                     ["Trigger_Type"] = "Email Success And PDF",
-                    ["Status"] = "Dev"
+                    ["Status"] = "Dev2"
                 };
 
                 var resultCreateTriggerItem = await _sharepointRepository.PostItemAsync<object>(urlCreateTrigger, createTriggerItem);

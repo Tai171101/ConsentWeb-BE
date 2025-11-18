@@ -13,6 +13,7 @@ namespace UIP_EConsent_API.Models
         public string DepartmentName { get; set; }
         public int OtpRequestCount { get; set; } = 0;
         public DateTime LastOtpSentTime { get; set; } = DateTime.MinValue;
+        public DateTime ExpireAt { get; set; }
     }
 
 
