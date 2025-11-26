@@ -51,7 +51,8 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
         Task<ApiResult<T>> PutItemAsync<T>(string url, JsonObject item);
         Task<ApiResult<T>> PutFileAsync<T>(string url, IFormFile file);
         Task<ApiResult<T>> DeleteItemAsync<T>(string url);
-
+        Task<ApiResult<object>> DeleteItemsAsync(string listName, IEnumerable<int> itemIds);
+        Task<ApiResult<T>> DeleteItemAsyncSimpleUrl<T>(string url);
         Task<ApiResult<int>> QueryUserId(string email);
         Task<ApiResult<List<int>>> QueryUserIds(List<string> emails);
     }

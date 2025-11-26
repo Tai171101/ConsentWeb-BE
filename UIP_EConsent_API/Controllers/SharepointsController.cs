@@ -40,7 +40,12 @@ namespace UIP_EConsent_API.Controllers
             ["ECW-Consents"] = typeof(Consents),
             ["ECW-Form_Consents"] = typeof(FormConsents),
             ["ECW-Form_Fields"] = typeof(FormFields),
-            ["ECW-EmailTemplate"] = typeof(EmailTemplate),
+            ["ECW-EmailTemplates"] = typeof(EmailTemplates),
+            ["ECW-Withdraw_Informations"] = typeof(WithdrawInformations),
+            ["ECW-Form_Submissions"] = typeof(DataIds),
+            ["ECW-Field_Submissions"] = typeof(DataIds),
+            ["ECW-Otp_Logs"] = typeof(DataIds),
+            ["ECW-Documents"] = typeof(DataIds),
         };
 
         public SharepointsController(ISharepointRepository sharepointRepository, IMailRepository mailRepository, IConfiguration configuration, IMemoryCache cache)
@@ -234,6 +239,54 @@ namespace UIP_EConsent_API.Controllers
                 return ApiResponseHelper.InternalServerError("Unexpected error occurred while fetching form consents", logger, ex);
             }
         }
+
+        // GET: api/<SharepointsController>/form-consents
+        [AllowAnonymous]
+        [HttpGet("get-withdraw")]
+        [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
+        [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
+        public async Task<IActionResult> GetWithdraw(string guidSubmission, string departmentName, ILogger<SharepointsController> logger)
+        {
+            string submissionToken = string.Empty;
+            try
+            {
+                // 1. Lấy data từ SharePoint
+                var urlFormSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items?$select=ID,ID_File_PDF&$filter=GUID_Submission eq '{guidSubmission}' and Department_Name eq '{departmentName}' and Status eq 'Active' and Otp_Status eq 'Confirmed'";
+                var urlWithdrawInformations = $"_api/web/lists/getbytitle('ECW-Withdraw_Informations')/items?$select=*&$filter=IsDeleted eq 'No'";
+                var resultWithdrawInformations = await GetPublicDataAsync(urlWithdrawInformations) as List<WithdrawInformations>;
+                var resultFormSubmissions = await GetPublicDataAsync(urlFormSubmissions) as List<DataIds>;
+
+                if (resultWithdrawInformations != null && resultFormSubmissions is List<DataIds> list && list.Count > 0)
+                {
+                    // 2. Tạo token dùng một lần
+                    submissionToken = Guid.NewGuid().ToString();
+
+                    // 3. Lưu token vào cache, cho phép tồn tại trong n phút
+                    _cache.Set(submissionToken, true, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForGetFormToken));
+
+                }
+                else
+                {
+                    return ApiResponseHelper.NotFoundResult("Form Submission not found.");
+                }
+
+                // 4. Trả về data và token cho client
+                return ApiResponseHelper.OkOrFile(new
+                {
+                    WithdrawInformationsResponse = resultWithdrawInformations,
+                    SubmissionToken = submissionToken,
+                });
+            }
+            catch (ArgumentException ex)
+            {
+                return ApiResponseHelper.NotFoundResult(ex.Message);
+            }
+            catch (Exception ex)
+            {
+                return ApiResponseHelper.InternalServerError("Unexpected error occurred while fetching Form Submission", logger, ex);
+            }
+        }
+
 
 
         // GET: api/<SharepointsController>/public
@@ -714,11 +767,11 @@ namespace UIP_EConsent_API.Controllers
                 }
 
                 var templateIdSelected = "OTP_CONFIRM";
-                var urlTemplateEmail = $"_api/web/lists/getbytitle('ECW-EmailTemplate')/items?$select=*&$filter=Status eq 'Active' and TemplateID eq '{templateIdSelected}'";
+                var urlTemplateEmail = $"_api/web/lists/getbytitle('ECW-EmailTemplates')/items?$select=*&$filter=Status eq 'Active' and TemplateID eq '{templateIdSelected}'";
                 // 1. Lấy template từ SharePoint
                 /* var templateResult = await GetPublicDataAsync(urlTemplateEmail);
                  var firstTemplateResult = (templateResult as System.Collections.IEnumerable)?
-                         .Cast<EmailTemplate>()
+                         .Cast<EmailTemplates>()
                          .FirstOrDefault();
 
                  // FE Base URL
@@ -753,7 +806,7 @@ namespace UIP_EConsent_API.Controllers
                      }
                  }
                  htmlTemplateSBuider.ToString();
-
+*/
                 // Tạo object CreateTrigger Demo email OTP
                 var createTriggerItem = new System.Text.Json.Nodes.JsonObject
                 {
@@ -768,7 +821,7 @@ namespace UIP_EConsent_API.Controllers
                 if (!resultCreateTriggerItem.IsSuccessed)
                 {
                     return ApiResponseHelper.Error(resultCreateTriggerItem.ResultObj ?? "Error while creating item CreateTriggers.");
-                }*/
+                }
 
                 // --- TRẢ KẾT QUẢ THÀNH CÔNG ---
                 return ApiResponseHelper.OkOrFile(new
@@ -880,7 +933,7 @@ namespace UIP_EConsent_API.Controllers
                     ["Title"] = submissionCache.FormSubmissionId.ToString(),
                     ["Form_Submission_IdValue"] = submissionCache.FormSubmissionId,
                     ["Trigger_Type"] = "Email Success And PDF",
-                    ["Status"] = "Dev2"
+                    ["Status"] = "Dev"
                 };
 
                 var resultCreateTriggerItem = await _sharepointRepository.PostItemAsync<object>(urlCreateTrigger, createTriggerItem);
@@ -906,18 +959,134 @@ namespace UIP_EConsent_API.Controllers
             }
         }
 
+        // POST: api/<SharepointsController>/verify-otp
+        [AllowAnonymous]
+        [HttpPost("verify-withdraw")]
+        [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
+        [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
+        public async Task<IActionResult> VerifyWithdrawAsync(
+                                                        VerifyWithdrawRequest request,
+                                                        ILogger<SharepointsController> logger)
+        {
+            try
+            {
+                DataIds? rawFormSubmissions = null;
+                // --- LỚP BẢO VỆ 1: RATE LIMITING ---
+                var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
+                if (ipAddress == null)
+                {
+                    return ApiResponseHelper.Error("Cannot determine IP address.");
+                }
+
+                var cacheKey = $"ratelimit_{ipAddress}";
+                var hitCount = _cache.Get<int?>(cacheKey);
+
+                if (hitCount.HasValue && hitCount >= SystemConstant.NumberLimitRequestForSubmitted) // Cho phép so request mỗi phút
+                {
+                    return StatusCode(StatusCodes.Status429TooManyRequests,
+                        new ApiErrorResult<object>("Rate limit exceeded. Try again later."));
+                }
+
+                // Tăng bộ đếm và đặt thời gian hết hạn là 1 phút
+                _cache.Set(cacheKey, (hitCount ?? 0) + 1, TimeSpan.FromMinutes(1));
+
+                // --- LỚP BẢO VỆ 2: ONE-TIME TOKEN ---
+                if (string.IsNullOrEmpty(request.SubmissionToken) || !_cache.TryGetValue(request.SubmissionToken, out _))
+                {
+                    return ApiResponseHelper.Error("Invalid or missing submission token.");
+                }
+
+                // Xóa token ngay sau khi xác thực để chống replay attack
+                _cache.Remove(request.SubmissionToken);
+
+                // --- KIỂM TRA Form Submissions ---
+                var urlFormSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items?$select=ID,ID_File_PDF&$filter=GUID_Submission eq '{request.GUIDSubmission}' and Department_Name eq '{request.DepartmentName}' and Status eq 'Active' and Otp_Status eq 'Confirmed'";
+                var resultFormSubmissions = await GetPublicDataAsync(urlFormSubmissions) as List<DataIds>;
+
+                if (resultFormSubmissions is List<DataIds> list && list.Count > 0)
+                {
+                    rawFormSubmissions = list[0];
+                    // Tạo object submission
+                    var submissionItem = new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["FullName"] = "",
+                        ["Status"] = "Withdrawn",
+                        ["Withdraw_Date"] = DateTime.UtcNow,
+                        ["Email"] = ""
+                    };
+
+                    // Khởi tạo url
+                    var urlFormsSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items({rawFormSubmissions.ID})";
+                    var listNameFieldSubmissions = "ECW-Field_Submissions";
+                    var listNameOtpLogs = "ECW-Otp_Logs";
+                    var listNameECWDocuments = "ECW-Documents";
+                    var urlECWDocuments = $"_api/web/lists/getbytitle('{listNameECWDocuments}')/items?$select=ID&$filter=Form_Submission_IDValue eq {rawFormSubmissions.ID}";
+                    var urlFieldSubmissions = $"_api/web/lists/getbytitle('{listNameFieldSubmissions}')/items?$select=ID&$filter=Form_Submission_IDValue eq {rawFormSubmissions.ID}";
+                    var urlOtpLogs = $"_api/web/lists/getbytitle('{listNameOtpLogs}')/items?$select=ID&$filter=Form_Submission_IdValue eq {rawFormSubmissions.ID}";
+
+                    // Cập nhật Form Submission
+                    var resultSubmissionItem = await _sharepointRepository.PutItemAsync<object>(urlFormsSubmissions, submissionItem);
+                    if (!resultSubmissionItem.IsSuccessed)
+                    {
+                        return ApiResponseHelper.Error(resultSubmissionItem.ResultObj ?? "Error while updating submission.");
+                    }
+
+                    // Xóa danh sách các Field Submission
+                    var resultFieldSubmissions = await GetPublicDataAsync(urlFieldSubmissions) as List<DataIds>;
+                    var itemFieldSubmissionIds = resultFieldSubmissions?.Select(x => x.ID).ToList();
+                    if (itemFieldSubmissionIds != null || itemFieldSubmissionIds.Count > 0)
+                    {
+                        var result = await _sharepointRepository.DeleteItemsAsync(listNameFieldSubmissions, itemFieldSubmissionIds);
+                        if (!result.IsSuccessed)
+                            return ApiResponseHelper.Error("Delete item Field Submission error.");
+                    }
+
+                    // Xóa danh sách các Otp Log
+                    var resultOtpLogss = await GetPublicDataAsync(urlOtpLogs) as List<DataIds>;
+                    var itemOtpLogIds = resultOtpLogss?.Select(x => x.ID).ToList();
+                    if (itemOtpLogIds != null || itemOtpLogIds.Count > 0)
+                    {
+                        var result = await _sharepointRepository.DeleteItemsAsync(listNameOtpLogs, itemOtpLogIds);
+                        if (!result.IsSuccessed)
+                            return ApiResponseHelper.Error("Delete item Otp Log error.");
+                    }
+
+                    // Xóa danh sách các file Form Consent Submission
+                    var resultECWDocuments = await GetPublicDataAsync(urlECWDocuments) as List<DataIds>;
+                    var itemECWDocumentIds = resultECWDocuments?.Select(x => x.ID).ToList();
+                    if (itemECWDocumentIds != null || itemECWDocumentIds.Count > 0)
+                    {
+                        var result = await _sharepointRepository.DeleteItemsAsync(listNameECWDocuments, itemECWDocumentIds);
+                        if (!result.IsSuccessed)
+                            return ApiResponseHelper.Error("Delete item PDF-Consent error.");
+                    }
+                }
+                else
+                {
+                    return ApiResponseHelper.NotFoundResult("Form Submission not found.");
+                }
+
+                // --- TRẢ KẾT QUẢ THÀNH CÔNG ---
+                return ApiResponseHelper.OkOrFile(new { });
+            }
+            catch (Exception ex)
+            {
+                // --- XỬ LÝ LỖI SERVER VÀ LOG ---
+                return ApiResponseHelper.InternalServerError("Unexpected error occurred during Withdraw verification", logger, ex);
+            }
+        }
 
         [AllowAnonymous]
         [HttpPost("mail")]
         [ProducesResponseType(StatusCodes.Status204NoContent)]
         public async Task<IActionResult> SendEmailAsync(string templateID)
         {
-            var urlTemplate = $"_api/web/lists/getbytitle('ECW-EmailTemplate')/items?$select=*&$filter=Status eq 'Active' and TemplateID eq '{templateID}'";
+            var urlTemplate = $"_api/web/lists/getbytitle('ECW-EmailTemplates')/items?$select=*&$filter=Status eq 'Active' and TemplateID eq '{templateID}'";
             // 1. Lấy template từ SharePoint
             var datasResult = await GetPublicDataAsync(urlTemplate);
 
             var firstItem = (datasResult as System.Collections.IEnumerable)?
-                    .Cast<EmailTemplate>()
+                    .Cast<EmailTemplates>()
                     .FirstOrDefault();
             var aswd = await _mailRepository.SendEmailAsync("giathuan2388@gmail.com", firstItem.EmailTitle, firstItem.Template);
 
@@ -1020,9 +1189,20 @@ namespace UIP_EConsent_API.Controllers
         [AllowAnonymous]
         public async Task<IActionResult> GetTest()
         {
+
+            var certPath = Environment.GetEnvironmentVariable("CERT_PFX_PATH");
+            var certPassword = Environment.GetEnvironmentVariable("CERT_PFX_PASSWORD");
+
+            X509Certificate2 clientCertificate;
+
+            clientCertificate = new X509Certificate2(certPath, certPassword,
+                X509KeyStorageFlags.MachineKeySet |
+                X509KeyStorageFlags.PersistKeySet |
+                X509KeyStorageFlags.Exportable);
+
             var clientId = _configuration["SPInfo:client_id"];
             var authority = "https://login.microsoftonline.com/" + _configuration["SPInfo:tenant_id"];
-            var clientCertificate = new X509Certificate2(_configuration["SPInfo:cert_path"], _configuration["SPInfo:cert_pass"]);
+            //var clientCertificate = new X509Certificate2(_configuration["SPInfo:cert_path"], _configuration["SPInfo:cert_pass"]);
             var scopes = new[] { _configuration["SPInfo:scope"] };
 
             var cca = ConfidentialClientApplicationBuilder
@@ -1278,5 +1458,16 @@ namespace UIP_EConsent_API.Controllers
 
         [Required(ErrorMessage = "Verify is required.")]
         public string Verify { get; set; }
+    }
+    public class VerifyWithdrawRequest
+    {
+        [Required(ErrorMessage = "SubmissionToken is required.")]
+        public string SubmissionToken { get; set; }
+
+        [Required(ErrorMessage = "GUIDSubmission is required.")]
+        public string GUIDSubmission { get; set; }
+
+        [Required(ErrorMessage = "DepartmentName is required.")]
+        public string DepartmentName { get; set; }
     }
 }

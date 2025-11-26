@@ -1,6 +1,6 @@
 ﻿namespace UIP_EConsent_API.Entities
 {
-    public class EmailTemplate
+    public class EmailTemplates
     {
         public int Id { get; set; }
         public string TemplateID { get; set; }

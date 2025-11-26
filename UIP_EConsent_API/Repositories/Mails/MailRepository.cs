@@ -124,9 +124,9 @@ namespace UIP_EConsent_API.Repositories.Mails
             }
         }
 
-        public async Task<EmailTemplate> GetEmailTemplateByTemplateID(string templateID)
+        public async Task<EmailTemplates> GetEmailTemplateByTemplateID(string templateID)
         {
-            var emailTemplate = await _sharepointHelper.GetItem<EmailTemplate>("ECW-EmailTemplate", $"filter=Status eq 'Active' and TemplateID eq '{templateID}'");
+            var emailTemplate = await _sharepointHelper.GetItem<EmailTemplates>("ECW-EmailTemplates", $"filter=Status eq 'Active' and TemplateID eq '{templateID}'");
             return emailTemplate;
         }
     }

@@ -465,6 +465,54 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
             return new ApiErrorResult<T>(await response.Content.ReadFromJsonAsync<T>());
         }
 
+        public async Task<ApiResult<T>> DeleteItemAsyncSimpleUrl<T>(string url)
+        {
+            var accessToken = await GetAccessToken();
+
+            using var client = _httpClientFactory.CreateClient();
+            client.BaseAddress = new Uri(_configuration["ApiSettings:GatewayAddress"]);
+            client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
+            client.DefaultRequestHeaders.Add("X-HTTP-Method", "DELETE");
+            client.DefaultRequestHeaders.Add("If-Match", "*");
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+
+            var response = await client.DeleteAsync(url);
+
+            if (response.IsSuccessStatusCode)
+            {
+                return new ApiSuccessResult<T>();
+            }
+            return new ApiErrorResult<T>(await response.Content.ReadFromJsonAsync<T>());
+        }
+
+        public async Task<ApiResult<object>> DeleteItemsAsync(string listName, IEnumerable<int> itemIds)
+        {
+            var tasks = new List<Task<ApiResult<object>>>();
+
+            foreach (var id in itemIds)
+            {
+                var url = $"_api/web/lists/getbytitle('{listName}')/items({id})";
+                tasks.Add(DeleteItemAsyncSimpleUrl<object>(url));
+            }
+
+            await Task.WhenAll(tasks);
+
+            // Kiểm tra có lỗi không
+            var errors = tasks.Where(t => !t.Result.IsSuccessed).ToList();
+
+            if (errors.Any())
+            {
+                return new ApiErrorResult<object>(new
+                {
+                    message = "Some items failed to delete",
+                    failedItems = errors.Select(e => e.Result).ToList()
+                });
+            }
+
+            return new ApiSuccessResult<object>();
+        }
+
+
         private async Task<ApiResult<T>> ProcessResponse<T>(HttpResponseMessage response)
         {
             var content = await response.Content.ReadFromJsonAsync<T>();
@@ -488,7 +536,8 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
 
             var clientId = _configuration["SPInfo:client_id"];
             var authority = "https://login.microsoftonline.com/" + _configuration["SPInfo:tenant_id"];
-            var clientCertificate = new X509Certificate2(_configuration["SPInfo:cert_path"], _configuration["SPInfo:cert_pass"]);
+            var clientCertificate = LoadCertificate();
+            //var clientCertificate = new X509Certificate2(_configuration["SPInfo:cert_path"], _configuration["SPInfo:cert_pass"]);
             var scopes = new[] { _configuration["SPInfo:scope"] };
 
             var cca = ConfidentialClientApplicationBuilder
@@ -662,6 +711,89 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
                 ResultObj = createdIds
             };
         }
+        // -----------------------------
+        // Lấy certificate theo Thumbprint
+        // -----------------------------
+        private X509Certificate2 TryGetCertificateByThumbprint(string thumbprint)
+        {
+            try
+            {
+                using var store = new X509Store(StoreName.My, StoreLocation.LocalMachine);
+                store.Open(OpenFlags.ReadOnly);
+
+                var certs = store.Certificates.Find(
+                    X509FindType.FindByThumbprint, thumbprint, false);
+
+                return certs.Count > 0 ? certs[0] : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private X509Certificate2 TryGetCertificateBySubject(string subject)
+        {
+            try
+            {
+                using var store = new X509Store(StoreName.My, StoreLocation.LocalMachine);
+                store.Open(OpenFlags.ReadOnly);
+
+                var certs = store.Certificates.Find(
+                    X509FindType.FindBySubjectName, subject, false);
+
+                return certs.Count > 0 ? certs[0] : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        private X509Certificate2 LoadCertificate()
+        {
+            var thumbprint = _configuration["SPInfo:cert_thumbprint"];
+            var subject = _configuration["SPInfo:cert_subject"];
+            var certPath = _configuration["SPInfo:cert_path"];
+            var certPass = _configuration["SPInfo:cert_pass"];
+
+            X509Certificate2 cert = null;
+
+            // Try 1: Thumbprint
+            if (!string.IsNullOrEmpty(thumbprint))
+            {
+                cert = TryGetCertificateByThumbprint(thumbprint);
+                if (cert != null)
+                {
+                    Console.WriteLine("Loaded certificate by thumbprint.");
+                    return cert;
+                }
+            }
+
+            // Try 2: Subject
+            if (!string.IsNullOrEmpty(subject))
+            {
+                cert = TryGetCertificateBySubject(subject);
+                if (cert != null)
+                {
+                    Console.WriteLine("Loaded certificate by subject.");
+                    return cert;
+                }
+            }
+
+            // Try 3: Fallback to PFX file
+            Console.WriteLine("Fallback: loading certificate from PFX.");
+            cert = new X509Certificate2(
+                certPath,
+                certPass,
+                X509KeyStorageFlags.MachineKeySet |
+                X509KeyStorageFlags.PersistKeySet |
+                X509KeyStorageFlags.Exportable
+            );
+
+            return cert;
+        }
+
         #endregion
 
     }

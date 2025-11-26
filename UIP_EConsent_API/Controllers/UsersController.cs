@@ -232,7 +232,7 @@ namespace UIP_EConsent_API.Controllers
             if (await _userService.UpdateOTP(user.Id, userOTPRequest))
             {
                 var receivers = resetPWRequest.Email;
-                EmailTemplate emailTemplate = await _mailRepository.GetEmailTemplateByTemplateID("No001");
+                EmailTemplates emailTemplate = await _mailRepository.GetEmailTemplateByTemplateID("No001");
                 var title = emailTemplate.EmailTitle;
                 var content = emailTemplate.Template.Replace("{{VerifyCode}}", userOTPRequest.VerifyCode);
 
@@ -288,7 +288,7 @@ namespace UIP_EConsent_API.Controllers
             }
 
             // Optionally, send the new password to the user's email
-            EmailTemplate emailTemplate = await _mailRepository.GetEmailTemplateByTemplateID("No002");
+            EmailTemplates emailTemplate = await _mailRepository.GetEmailTemplateByTemplateID("No002");
             var emailTitle = emailTemplate.EmailTitle;
             var emailContent = emailTemplate.Template.Replace("{{NewPassword}}", newPassword);
             string emailSentLink = await _mailRepository.SendEmailAsync(user.Email, emailTitle, emailContent);
