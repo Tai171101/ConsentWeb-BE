@@ -524,21 +524,23 @@ namespace UIP_EConsent_API.Controllers
                         }).ToList();
 
                         // Lưu fields và consents vào SharePoint
-                        var fieldResponse = await _sharepointRepository.PostItemsAsyncFixMultiSave(urlFormFieldsSubmission, fieldItems);
-                        if (!fieldResponse.IsSuccessed)
-                        {
-                            logger.LogError("Error saving to SharePoint. FieldResponse: {Field}",
-                                JsonConvert.SerializeObject(fieldResponse));
-                            return ApiResponseHelper.Error("Error while saving Fields.");
-                        }
+                        // Task 1: Save Fields
+                        var saveFieldsTask = _sharepointRepository
+                            .PostItemsAsyncFixMultiSave(urlFormFieldsSubmission, fieldItems);
 
-                        var consentResponse = await _sharepointRepository.PostItemsAsyncFixMultiSave(urlFormConsentsSubmission, consentItems);
-                        if (!consentResponse.IsSuccessed)
-                        {
-                            logger.LogError("Error saving to SharePoint. ConsentResponse: {Consent}",
-                                JsonConvert.SerializeObject(consentResponse));
-                            return ApiResponseHelper.Error("Error while saving Consents.");
-                        }
+                        // Task 2: Save Consents
+                        var saveConsentsTask = _sharepointRepository
+                            .PostItemsAsyncFixMultiSave(urlFormConsentsSubmission, consentItems);
+
+                        // Chạy song song
+                        await Task.WhenAll(saveFieldsTask, saveConsentsTask);
+
+                        // Kiểm tra lỗi
+                        if (!saveFieldsTask.Result.IsSuccessed)
+                            return ApiResponseHelper.Error("Error saving Fields");
+
+                        if (!saveConsentsTask.Result.IsSuccessed)
+                            return ApiResponseHelper.Error("Error saving Consents");
 
                         // Upload attachments
                         if (files != null && files.Count > 0)
@@ -597,11 +599,6 @@ namespace UIP_EConsent_API.Controllers
                                     }
                                 }
                             }
-                        }
-
-                        if (!fieldResponse.IsSuccessed || !consentResponse.IsSuccessed)
-                        {
-                            return ApiResponseHelper.Error("Error while saving Fields or Consents.");
                         }
                     }
                 }
