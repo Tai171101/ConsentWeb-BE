@@ -1031,34 +1031,40 @@ namespace UIP_EConsent_API.Controllers
                         return ApiResponseHelper.Error(resultSubmissionItem.ResultObj ?? "Error while updating submission.");
                     }
 
+                    var deleteTasks = new List<Task<ApiResult<object>>>();
+
                     // Xóa danh sách các Field Submission
-                    var resultFieldSubmissions = await GetPublicDataAsync(urlFieldSubmissions) as List<DataIds>;
-                    var itemFieldSubmissionIds = resultFieldSubmissions?.Select(x => x.ID).ToList();
-                    if (itemFieldSubmissionIds != null || itemFieldSubmissionIds.Count > 0)
+                    var fieldSubResult = await GetPublicDataAsync(urlFieldSubmissions) as List<DataIds>;
+                    var fieldSubIds = fieldSubResult?.Select(x => x.ID).ToList();
+                    if (fieldSubIds != null && fieldSubIds.Count > 0)
                     {
-                        var result = await _sharepointRepository.DeleteItemsAsync(listNameFieldSubmissions, itemFieldSubmissionIds);
-                        if (!result.IsSuccessed)
-                            return ApiResponseHelper.Error("Delete item Field Submission error.");
+                        deleteTasks.Add(_sharepointRepository.DeleteItemsAsync(listNameFieldSubmissions, fieldSubIds));
                     }
 
                     // Xóa danh sách các Otp Log
-                    var resultOtpLogss = await GetPublicDataAsync(urlOtpLogs) as List<DataIds>;
-                    var itemOtpLogIds = resultOtpLogss?.Select(x => x.ID).ToList();
-                    if (itemOtpLogIds != null || itemOtpLogIds.Count > 0)
+                    var otpLogResult = await GetPublicDataAsync(urlOtpLogs) as List<DataIds>;
+                    var otpLogIds = otpLogResult?.Select(x => x.ID).ToList();
+                    if (otpLogIds != null && otpLogIds.Count > 0)
                     {
-                        var result = await _sharepointRepository.DeleteItemsAsync(listNameOtpLogs, itemOtpLogIds);
-                        if (!result.IsSuccessed)
-                            return ApiResponseHelper.Error("Delete item Otp Log error.");
+                        deleteTasks.Add(_sharepointRepository.DeleteItemsAsync(listNameOtpLogs, otpLogIds));
                     }
 
                     // Xóa danh sách các file Form Consent Submission
-                    var resultECWDocuments = await GetPublicDataAsync(urlECWDocuments) as List<DataIds>;
-                    var itemECWDocumentIds = resultECWDocuments?.Select(x => x.ID).ToList();
-                    if (itemECWDocumentIds != null || itemECWDocumentIds.Count > 0)
+                    var docResult = await GetPublicDataAsync(urlECWDocuments) as List<DataIds>;
+                    var docIds = docResult?.Select(x => x.ID).ToList();
+                    if (docIds != null && docIds.Count > 0)
                     {
-                        var result = await _sharepointRepository.DeleteItemsAsync(listNameECWDocuments, itemECWDocumentIds);
-                        if (!result.IsSuccessed)
-                            return ApiResponseHelper.Error("Delete item PDF-Consent error.");
+                        deleteTasks.Add(_sharepointRepository.DeleteItemsAsync(listNameECWDocuments, docIds));
+                    }
+
+                    // Chạy tất cả song song
+                    await Task.WhenAll(deleteTasks);
+
+                    // Kiểm tra lỗi
+                    var deleteErrors = deleteTasks.Where(t => !t.Result.IsSuccessed).ToList();
+                    if (deleteErrors.Any())
+                    {
+                        return ApiResponseHelper.Error("Some lists failed to delete.");
                     }
                 }
                 else
