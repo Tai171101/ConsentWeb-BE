@@ -642,8 +642,6 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
             if (items.Count == 1)
             {
                 var item = JsonNode.Parse(items[0].ToJsonString()) as JsonObject;
-                item["__metadata"] = new JsonObject { ["type"] = entityType };
-
                 var json = item.ToJsonString();
                 var resp = await client.PostAsync(
                     $"{path}_api/web/lists/getbytitle('{listName}')/items",

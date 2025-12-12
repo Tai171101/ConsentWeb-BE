@@ -97,11 +97,19 @@ namespace UIP_EConsent_API.Controllers
             List<FormConsents>? rawFormConsents = null;
             List<FieldInfomations>? rawFieldInfomations = null;
             List<Consents>? rawConsents = null;
+            DataIds? rawDepartments = null;
 
             try
             {
                 // 1. Lấy data từ SharePoint
                 var urlForms = $"_api/web/lists/getbytitle('ECW-Forms')/items?$select=*,Department_Id/Department_Name&$expand=Department_Id&$filter=GUID_Form eq '{guid}' and Status eq 'Active' and Department_Id/Department_Name eq '{departmentName}'";
+                /*var urlDepartments = $"_api/web/lists/getbytitle('ECW-Departments')/items?$select=ID,Department_Name,Status&$filter=Department_Name eq '{departmentName}' and Status eq 'Active'";
+                var resultDepartments = await GetPublicDataAsync(urlDepartments) as List<DataIds>;
+
+                if (resultDepartments is List<DataIds> listDepartments && listDepartments.Count > 0)
+                {
+                    rawDepartments = listDepartments[0];
+                    var urlForms = $"_api/web/lists/getbytitle('ECW-Forms')/items?$select=*,Department_Id/Department_Name&$expand=Department_Id&$filter=GUID_Form eq '{guid}' and Status eq 'Active' and Department_IdId eq {rawDepartments.ID}";*/
                 var resultForm = await GetPublicDataAsync(urlForms) as List<Forms>;
 
                 if (resultForm is List<Forms> list && list.Count > 0)
@@ -177,8 +185,6 @@ namespace UIP_EConsent_API.Controllers
                             Consent_Desc_VI = c?.Consent_Desc_VI,
                             Consent_Name_EN = c?.Consent_Name_EN,
                             Consent_Desc_EN = c?.Consent_Desc_EN,
-                            ViewDetails_En = c?.ViewDetails_En,
-                            ViewDetails_Vi = c?.ViewDetails_Vi,
                             Consent_DDefaultSelectedesc_EN = c?.DefaultSelected
                         }
                     )
@@ -221,6 +227,8 @@ namespace UIP_EConsent_API.Controllers
                     )
                     .ToList();
 
+
+
                 // 4. Trả về data và token cho client
                 return ApiResponseHelper.OkOrFile(new
                 {
@@ -229,7 +237,14 @@ namespace UIP_EConsent_API.Controllers
                     FormConsentsResponse = mergedFormConsents,
                     SubmissionToken = submissionToken,
                 });
+
+                /*}
+                else
+                {
+                    return ApiResponseHelper.NotFoundResult("Department not found.");
+                }*/
             }
+
             catch (ArgumentException ex)
             {
                 return ApiResponseHelper.NotFoundResult(ex.Message);
@@ -369,6 +384,40 @@ namespace UIP_EConsent_API.Controllers
             }
         }
 
+        // POST: api/<SharepointsController>/check-status-form-submission
+        [AllowAnonymous]
+        [HttpGet("check-status-form-submission")]
+        [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
+        [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
+        public async Task<IActionResult> CheckStatusFormSubmissionAsync(string submissiontoken, ILogger<SharepointsController> logger)
+        {
+            // --- LỚP BẢO VỆ 1: RATE LIMITING ---
+            var ipAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
+            if (ipAddress == null)
+            {
+                return ApiResponseHelper.Error("Cannot determine IP address.");
+            }
+
+            var cacheKey = $"ratelimit_{ipAddress}";
+            var hitCount = _cache.Get<int?>(cacheKey);
+
+            if (hitCount.HasValue && hitCount >= SystemConstant.NumberLimitRequestForSubmitted * 1.5) // Cho phép so request mỗi phút
+            {
+                return StatusCode(StatusCodes.Status429TooManyRequests,
+                    new ApiErrorResult<object>("Rate limit exceeded. Try again later."));
+            }
+
+            // Tăng bộ đếm và đặt thời gian hết hạn là 1 phút
+            _cache.Set(cacheKey, (hitCount ?? 0) + 1, TimeSpan.FromMinutes(1));
+
+            var submissionCheckStatus = _cache.Get<string>($"submission:{submissiontoken}_status");
+
+            return ApiResponseHelper.OkOrFile(new
+            {
+                StatusFormSubmission = submissionCheckStatus
+            });
+
+        }
 
         // POST api/v1/Sharepoints/results
         [AllowAnonymous]
@@ -422,9 +471,6 @@ namespace UIP_EConsent_API.Controllers
                 if ((files?.Count ?? 0) > SystemConstant.NumberLimitFileUpload)
                     return ApiResponseHelper.Error("Exceeded the number of files uploaded.");
 
-                // Xóa token ngay sau khi xác thực để chống replay attack
-                _cache.Remove(request.SubmissionToken);
-
                 // --- XỬ LÝ LƯU DỮ LIỆU ---
                 string emailValue = string.Empty;
                 string displayNameValue = string.Empty;
@@ -436,7 +482,7 @@ namespace UIP_EConsent_API.Controllers
                 var fieldItemsToFilter = request.FormFieldsData.Select(f => new JsonObject
                 {
                     ["Field_Key"] = f.Field_Key,
-                    ["Field_Valid_Input"] = f.Field_Valid_Input
+                    ["Field_Value_Text"] = f.ValueInput
                 }).ToList();
                 emailValue = fieldItemsToFilter.FirstOrDefault(f => f["Field_Key"]?.ToString() == "Email")?["Field_Value_Text"]?.ToString();
                 displayNameValue = fieldItemsToFilter.FirstOrDefault(f => f["Field_Key"]?.ToString() == "FullName")?["Field_Value_Text"]?.ToString();
@@ -461,8 +507,8 @@ namespace UIP_EConsent_API.Controllers
                     ["Form_IdId"] = request.FormsSubmission.ID,
                     ["Form_IdValue"] = request.FormsSubmission.ID,
                     ["Language"] = lang,
-                    ["FullName"] = emailValue,
-                    ["Email"] = displayNameValue,
+                    ["FullName"] = displayNameValue,
+                    ["Email"] = emailValue,
                     ["Submitted_At"] = DateTime.UtcNow
                 };
 
@@ -487,8 +533,10 @@ namespace UIP_EConsent_API.Controllers
                             ["Title"] = f.Field_Key,
                             ["Form_Submission_IdId"] = submissionId,
                             ["Form_Submission_IDValue"] = submissionId,
-                            ["Form_Field_IDValue"] = f.Field_IdId,
-                            ["Form_Field_IdId"] = f.Field_IdId,
+                            ["Form_Field_IDValue"] = f.ID,
+                            ["Form_Field_IdId"] = f.ID,
+                            ["Field_IdId"] = f.Field_IdId,
+                            ["Field_IDValue"] = f.Field_IdId,
                             ["Field_Code"] = f.Field_Code,
                             ["Field_Key"] = f.Field_Key,
                             ["Question_Name_VI"] = f.Question_Name_VI,
@@ -522,6 +570,7 @@ namespace UIP_EConsent_API.Controllers
                             ["Consent_Desc_EN"] = c.Consent_Desc_EN,
                             ["Status"] = "Active"
                         }).ToList();
+
 
                         // Lưu fields và consents vào SharePoint
                         // Task 1: Save Fields
@@ -608,6 +657,9 @@ namespace UIP_EConsent_API.Controllers
                     return ApiResponseHelper.Error("Cannot get created item ID from SharePoint response");
                 }
 
+                // Xóa token ngay sau khi xác thực để chống replay attack
+                _cache.Remove(request.SubmissionToken);
+
                 // --- Tạo token dùng một lần cho Form ---
                 var submissionTokenForm = Guid.NewGuid().ToString();
                 var submissionCache = new SubmissionCacheEntry
@@ -622,6 +674,7 @@ namespace UIP_EConsent_API.Controllers
                     ExpireAt = DateTime.UtcNow.AddMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken)
                 };
                 _cache.Set($"submission:{submissionTokenForm}", submissionCache, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
+                _cache.Set($"submission:{submissionTokenForm}_status", "Pending", TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForGetFormToken));
                 // --- Trả về thành công ---
                 return ApiResponseHelper.OkOrFile(new
                 {
@@ -725,6 +778,7 @@ namespace UIP_EConsent_API.Controllers
                             var submissionItem = new System.Text.Json.Nodes.JsonObject
                             {
                                 ["Otp_Status"] = "Otp Send",
+                                //["Otp_Status"] = "Otp Sent",
                                 ["ConsentCode"] = ""
                             };
                             var urlFormsSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items({submissionCache.FormSubmissionId})";
@@ -745,6 +799,7 @@ namespace UIP_EConsent_API.Controllers
                             {
                                 _cache.Set($"submission:{request.SubmissionToken}", submissionCache, remaining);
                                 _cache.Set($"otp:{submissionCache.FormSubmissionId}", otp, remaining);
+                                _cache.Set($"submission:{request.SubmissionToken}_status", submissionCache.Status, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForGetFormToken));
                             }
                             //_cache.Set($"submission:{request.SubmissionToken}", submissionCache,
                             //    TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForSubmissionToken));
@@ -810,6 +865,7 @@ namespace UIP_EConsent_API.Controllers
                     ["Title"] = submissionCache.FormSubmissionId.ToString(),
                     ["Form_Submission_IdValue"] = submissionCache.FormSubmissionId,
                     ["Trigger_Type"] = "Demo Otp",
+                    ["Submission_Token"] = request.SubmissionToken,
                     ["Status"] = "Dev"
                 };
 
@@ -823,8 +879,7 @@ namespace UIP_EConsent_API.Controllers
                 // --- TRẢ KẾT QUẢ THÀNH CÔNG ---
                 return ApiResponseHelper.OkOrFile(new
                 {
-                    SubmissionToken = request.SubmissionToken,
-                    OTPTest = otpResponse
+                    SubmissionToken = request.SubmissionToken
                 });
             }
 
@@ -945,6 +1000,7 @@ namespace UIP_EConsent_API.Controllers
                 // Xóa OTP và token khỏi cache
                 _cache.Remove($"otp:{submissionCache.FormSubmissionId}");
                 _cache.Remove($"submission:{request.SubmissionToken}");
+                _cache.Set($"submission:{request.SubmissionToken}_status", "Verified", TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForGetFormToken));
 
                 // --- TRẢ KẾT QUẢ THÀNH CÔNG ---
                 return ApiResponseHelper.OkOrFile(new { });
@@ -1062,6 +1118,22 @@ namespace UIP_EConsent_API.Controllers
                     if (deleteErrors.Any())
                     {
                         return ApiResponseHelper.Error("Some lists failed to delete.");
+                    }
+
+                    // Tạo object CreateTrigger Demo email withdraw
+                    var createTriggerItem = new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["Title"] = rawFormSubmissions.ID.ToString(),
+                        ["Form_Submission_IdValue"] = rawFormSubmissions.ID,
+                        ["Trigger_Type"] = "Demo Withdraw",
+                        ["Status"] = "Dev"
+                    };
+
+                    var urlCreateTrigger = "_api/web/lists/getbytitle('ECW-CreateTriggers')/items";
+                    var resultCreateTriggerItem = await _sharepointRepository.PostItemAsync<object>(urlCreateTrigger, createTriggerItem);
+                    if (!resultCreateTriggerItem.IsSuccessed)
+                    {
+                        return ApiResponseHelper.Error(resultCreateTriggerItem.ResultObj ?? "Error while creating item CreateTriggers.");
                     }
                 }
                 else
@@ -1193,19 +1265,12 @@ namespace UIP_EConsent_API.Controllers
         public async Task<IActionResult> GetTest()
         {
 
-            var certPath = Environment.GetEnvironmentVariable("CERT_PFX_PATH");
-            var certPassword = Environment.GetEnvironmentVariable("CERT_PFX_PASSWORD");
-
-            X509Certificate2 clientCertificate;
-
-            clientCertificate = new X509Certificate2(certPath, certPassword,
-                X509KeyStorageFlags.MachineKeySet |
-                X509KeyStorageFlags.PersistKeySet |
-                X509KeyStorageFlags.Exportable);
+            /*var certPath = Environment.GetEnvironmentVariable("CERT_PFX_PATH");
+            var certPassword = Environment.GetEnvironmentVariable("CERT_PFX_PASSWORD");*/
 
             var clientId = _configuration["SPInfo:client_id"];
             var authority = "https://login.microsoftonline.com/" + _configuration["SPInfo:tenant_id"];
-            //var clientCertificate = new X509Certificate2(_configuration["SPInfo:cert_path"], _configuration["SPInfo:cert_pass"]);
+            var clientCertificate = new X509Certificate2(_configuration["SPInfo:cert_path"], _configuration["SPInfo:cert_pass"]);
             var scopes = new[] { _configuration["SPInfo:scope"] };
 
             var cca = ConfidentialClientApplicationBuilder
@@ -1247,6 +1312,7 @@ namespace UIP_EConsent_API.Controllers
 
             if (!datasResult.IsSuccessed)
             {
+                Console.WriteLine(datasResult);
                 throw new Exception("Could not retrieve list url.");
             }
 
@@ -1430,47 +1496,47 @@ namespace UIP_EConsent_API.Controllers
 
     // Tạo một class để chứa request body
     public class FormResultSubmissionRequest
-    {
-        [Required(ErrorMessage = "SubmissionToken is required.")]
-        public string SubmissionToken { get; set; }
-        [Required(ErrorMessage = "FormsSubmission is required.")]
-        public FormsSubmission FormsSubmission { get; set; }
-        [Required(ErrorMessage = "FormFieldsData is required.")]
-        public List<FormFieldsSubmission> FormFieldsData { get; set; }
-        [Required(ErrorMessage = "FormConsentsData is required.")]
-        public List<FormConsentsSubmission> FormConsentsData { get; set; }
-    }
+{
+    [Required(ErrorMessage = "SubmissionToken is required.")]
+    public string SubmissionToken { get; set; }
+    [Required(ErrorMessage = "FormsSubmission is required.")]
+    public FormsSubmission FormsSubmission { get; set; }
+    [Required(ErrorMessage = "FormFieldsData is required.")]
+    public List<FormFieldsSubmission> FormFieldsData { get; set; }
+    [Required(ErrorMessage = "FormConsentsData is required.")]
+    public List<FormConsentsSubmission> FormConsentsData { get; set; }
+}
 
 
-    public class RequestOtpModel
-    {
-        [Required(ErrorMessage = "SubmissionToken is required.")]
-        public string SubmissionToken { get; set; }
+public class RequestOtpModel
+{
+    [Required(ErrorMessage = "SubmissionToken is required.")]
+    public string SubmissionToken { get; set; }
 
-        [Required(ErrorMessage = "EmailRequest is required.")]
-        public SendEmailRequest EmailRequest { get; set; }
-    }
+    [Required(ErrorMessage = "EmailRequest is required.")]
+    public SendEmailRequest EmailRequest { get; set; }
+}
 
-    public class VerifyOtpRequest
-    {
-        [Required(ErrorMessage = "SubmissionToken is required.")]
-        public string SubmissionToken { get; set; }
+public class VerifyOtpRequest
+{
+    [Required(ErrorMessage = "SubmissionToken is required.")]
+    public string SubmissionToken { get; set; }
 
-        [Required(ErrorMessage = "Otp is required.")]
-        public string Otp { get; set; }
+    [Required(ErrorMessage = "Otp is required.")]
+    public string Otp { get; set; }
 
-        [Required(ErrorMessage = "Verify is required.")]
-        public string Verify { get; set; }
-    }
-    public class VerifyWithdrawRequest
-    {
-        [Required(ErrorMessage = "SubmissionToken is required.")]
-        public string SubmissionToken { get; set; }
+    [Required(ErrorMessage = "Verify is required.")]
+    public string Verify { get; set; }
+}
+public class VerifyWithdrawRequest
+{
+    [Required(ErrorMessage = "SubmissionToken is required.")]
+    public string SubmissionToken { get; set; }
 
-        [Required(ErrorMessage = "GUIDSubmission is required.")]
-        public string GUIDSubmission { get; set; }
+    [Required(ErrorMessage = "GUIDSubmission is required.")]
+    public string GUIDSubmission { get; set; }
 
-        [Required(ErrorMessage = "DepartmentName is required.")]
-        public string DepartmentName { get; set; }
-    }
+    [Required(ErrorMessage = "DepartmentName is required.")]
+    public string DepartmentName { get; set; }
+}
 }
