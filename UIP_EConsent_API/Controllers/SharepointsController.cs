@@ -792,7 +792,7 @@ namespace UIP_EConsent_API.Controllers
 
                             submissionCache.OtpLogId = optLogId;
                             submissionCache.OtpRequestCount++;
-                            submissionCache.Status = "OtpSent";
+                            submissionCache.Status = "Otp Sent";
                             submissionCache.LastOtpSentTime = DateTime.UtcNow;
                             var remaining = submissionCache.ExpireAt - DateTime.UtcNow;
                             if (remaining > TimeSpan.Zero)
