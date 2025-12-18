@@ -18,6 +18,7 @@ using UIP_EConsent_API.Entities;
 using UIP_EConsent_API.ViewModels.Common;
 using Newtonsoft.Json;
 using System.Text;
+using System.Security.Cryptography;
 
 // For more information on enabling Web API for empty projects, visit https://go.microsoft.com/fwlink/?LinkID=397860
 
@@ -748,6 +749,7 @@ namespace UIP_EConsent_API.Controllers
                 if (submissionCache.OtpLogId == null)
                 {
                     var otp = new Random().Next(1000, 10000).ToString();
+                    var encryptOtp = EncryptOtp(otp);
                     // Tạo object ECW-Otp_Logs nếu chưa tạo
                     var OtpLogItemNew = new System.Text.Json.Nodes.JsonObject
                     {
@@ -777,8 +779,8 @@ namespace UIP_EConsent_API.Controllers
                             // Tạo object submission
                             var submissionItem = new System.Text.Json.Nodes.JsonObject
                             {
-                                ["Otp_Status"] = "Otp Send",
-                                //["Otp_Status"] = "Otp Sent",
+                                //["Otp_Status"] = "Otp Send",
+                                ["Otp_Status"] = "Otp Sent",
                                 ["ConsentCode"] = ""
                             };
                             var urlFormsSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items({submissionCache.FormSubmissionId})";
@@ -798,7 +800,7 @@ namespace UIP_EConsent_API.Controllers
                             if (remaining > TimeSpan.Zero)
                             {
                                 _cache.Set($"submission:{request.SubmissionToken}", submissionCache, remaining);
-                                _cache.Set($"otp:{submissionCache.FormSubmissionId}", otp, remaining);
+                                _cache.Set($"otp:{submissionCache.FormSubmissionId}", encryptOtp, remaining);
                                 _cache.Set($"submission:{request.SubmissionToken}_status", submissionCache.Status, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForGetFormToken));
                             }
                             //_cache.Set($"submission:{request.SubmissionToken}", submissionCache,
@@ -817,56 +819,66 @@ namespace UIP_EConsent_API.Controllers
                 {
                     return ApiResponseHelper.Error("Invalid or missing otp.");
                 }
+                var decryptOtp = DecryptOtp(otpResponse);
 
                 var templateIdSelected = "OTP_CONFIRM";
                 var urlTemplateEmail = $"_api/web/lists/getbytitle('ECW-EmailTemplates')/items?$select=*&$filter=Status eq 'Active' and TemplateID eq '{templateIdSelected}'";
                 // 1. Lấy template từ SharePoint
-                /* var templateResult = await GetPublicDataAsync(urlTemplateEmail);
-                 var firstTemplateResult = (templateResult as System.Collections.IEnumerable)?
-                         .Cast<EmailTemplates>()
-                         .FirstOrDefault();
+                var templateResult = await GetPublicDataAsync(urlTemplateEmail);
+                var firstTemplateResult = (templateResult as System.Collections.IEnumerable)?
+                        .Cast<EmailTemplates>()
+                        .FirstOrDefault();
 
-                 // FE Base URL
-                 var feBase = _configuration["AppSettings:FrontendBaseUrl"];
+                // FE Base URL
+                var feBase = _configuration["ApiSettings:FrontendBaseUrl"];
 
-                 // Build FE link cho email
-                 var verifyLink = $"{feBase}/otp-verify"
-                             + $"?lang={submissionCache.Language}"
-                             + $"&guid={submissionCache.GUID_Form}"
-                             + $"&dept={submissionCache.DepartmentName}"
-                             + $"&email={submissionCache.Email}"
-                             + $"&submissiontoken={submissionCache.GUID_Submission}"
-                             + $"&otp={otpResponse}"
-                             + $"&verify=link";
+                // Build FE link cho email
+                var verifyLink = $"{feBase}consentform"
+                            + $"?lang={submissionCache.Language}"
+                            + $"&guid={submissionCache.GUID_Form}"
+                            + $"&dept={submissionCache.DepartmentName}"
+                            + $"&submissiontoken={submissionCache.GUID_Submission}"
+                            + $"&verify=link"
+                            + $"&otp={decryptOtp}";
 
-                 // Object data param (dictionary)
-                 var dataParams = new Dictionary<string, string>
+                // Object data param (dictionary)
+                var dataParams = new Dictionary<string, string>
                  {
                      { "UserName", submissionCache.FullName },
-                     { "OtpCode", otpResponse },
+                     { "OtpCode", decryptOtp },
                      { "Link", verifyLink }
                  };
-                 // Tách params thành array key
-                 var keyParams = firstTemplateResult.Params.Split(',', StringSplitOptions.RemoveEmptyEntries);
-                 var htmlTemplateSBuider = new StringBuilder(firstTemplateResult.Template);
-                 // Thay thế data param vào template
-                 foreach (var key in keyParams)
-                 {
-                     if (dataParams.TryGetValue(key, out var value))
-                     {
-                         htmlTemplateSBuider.Replace($"{{{key}}}", value);
-                     }
-                 }
-                 htmlTemplateSBuider.ToString();
-*/
+                // Tách params thành array key
+                var keyParams = firstTemplateResult.Params.Split(',', StringSplitOptions.RemoveEmptyEntries);
+                var htmlTemplateSBuider = new StringBuilder(firstTemplateResult.Template);
+                var subjectTemplateSBuider = new StringBuilder(firstTemplateResult.EmailTitle);
+                // Thay thế data param vào template
+                foreach (var key in keyParams)
+                {
+                    if (dataParams.TryGetValue(key, out var value))
+                    {
+                        htmlTemplateSBuider.Replace($"{{{key}}}", value);
+                        subjectTemplateSBuider.Replace($"{{{key}}}", value);
+                    }
+                }
+                firstTemplateResult.Template = htmlTemplateSBuider.ToString();
+                firstTemplateResult.Receivers = submissionCache.Email;
+                firstTemplateResult.EmailTitle = subjectTemplateSBuider.ToString();
+
+                var emailResult = await _mailRepository.SendEmailTemplateAsync(firstTemplateResult);
+                if (emailResult == null)
+                {
+                    return ApiResponseHelper.Error("Can not send email to server");
+                }
+
                 // Tạo object CreateTrigger Demo email OTP
-                var createTriggerItem = new System.Text.Json.Nodes.JsonObject
+                /*var createTriggerItem = new System.Text.Json.Nodes.JsonObject
                 {
                     ["Title"] = submissionCache.FormSubmissionId.ToString(),
                     ["Form_Submission_IdValue"] = submissionCache.FormSubmissionId,
                     ["Trigger_Type"] = "Demo Otp",
                     ["Submission_Token"] = request.SubmissionToken,
-                    ["Status"] = "Dev"
+                    ["Status"] = "Dev2"
                 };
 
                 var urlCreateTrigger = "_api/web/lists/getbytitle('ECW-CreateTriggers')/items";
@@ -874,7 +886,7 @@ namespace UIP_EConsent_API.Controllers
                 if (!resultCreateTriggerItem.IsSuccessed)
                 {
                     return ApiResponseHelper.Error(resultCreateTriggerItem.ResultObj ?? "Error while creating item CreateTriggers.");
-                }
+                }*/
 
                 // --- TRẢ KẾT QUẢ THÀNH CÔNG ---
                 return ApiResponseHelper.OkOrFile(new
@@ -945,7 +957,7 @@ namespace UIP_EConsent_API.Controllers
                 if (cachedOtp == null || submissionCache.OtpLogId == null)
                     return ApiResponseHelper.Error("OTP code expired.");
 
-                if (cachedOtp != request.Otp)
+                if (request.Otp != DecryptOtp(cachedOtp))
                     return ApiResponseHelper.Error("Invalid OTP code.");
 
                 // --- CẬP NHẬT TRẠNG THÁI OTP ---
@@ -957,7 +969,7 @@ namespace UIP_EConsent_API.Controllers
                 var submissionItem = new System.Text.Json.Nodes.JsonObject
                 {
                     ["Otp_Status"] = "Confirmed",
-                    ["Otp"] = cachedOtp,
+                    ["Otp"] = request.Otp,
                     ["Confirmed_At"] = DateTime.UtcNow
                 };
                 var resultSubmissionItem = await _sharepointRepository.PutItemAsync<object>(urlFormsSubmissions, submissionItem);
@@ -1151,22 +1163,6 @@ namespace UIP_EConsent_API.Controllers
             }
         }
 
-        [AllowAnonymous]
-        [HttpPost("mail")]
-        [ProducesResponseType(StatusCodes.Status204NoContent)]
-        public async Task<IActionResult> SendEmailAsync(string templateID)
-        {
-            var urlTemplate = $"_api/web/lists/getbytitle('ECW-EmailTemplates')/items?$select=*&$filter=Status eq 'Active' and TemplateID eq '{templateID}'";
-            // 1. Lấy template từ SharePoint
-            var datasResult = await GetPublicDataAsync(urlTemplate);
-
-            var firstItem = (datasResult as System.Collections.IEnumerable)?
-                    .Cast<EmailTemplates>()
-                    .FirstOrDefault();
-            var aswd = await _mailRepository.SendEmailAsync("giathuan2388@gmail.com", firstItem.EmailTitle, firstItem.Template);
-
-            return Ok(aswd);
-        }
         // POST api/<SharepointsController>/item?url={url}
         [HttpPost("item")]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
@@ -1258,19 +1254,18 @@ namespace UIP_EConsent_API.Controllers
         }
 
 
-
         // POST api/<SharepointsController>/bulkinsert?url={url}
         [HttpGet("test")]
         [AllowAnonymous]
         public async Task<IActionResult> GetTest()
         {
-
-            /*var certPath = Environment.GetEnvironmentVariable("CERT_PFX_PATH");
-            var certPassword = Environment.GetEnvironmentVariable("CERT_PFX_PASSWORD");*/
+            var certPath = Environment.GetEnvironmentVariable("CERT_PFX_PATH");
+            var certPassword = Environment.GetEnvironmentVariable("CERT_PFX_PASSWORD");
 
             var clientId = _configuration["SPInfo:client_id"];
             var authority = "https://login.microsoftonline.com/" + _configuration["SPInfo:tenant_id"];
-            var clientCertificate = new X509Certificate2(_configuration["SPInfo:cert_path"], _configuration["SPInfo:cert_pass"]);
+            //var clientCertificate = new X509Certificate2(_configuration["SPInfo:cert_path"], _configuration["SPInfo:cert_pass"]);
+            var clientCertificate = new X509Certificate2(certPath, certPassword);
             var scopes = new[] { _configuration["SPInfo:scope"] };
 
             var cca = ConfidentialClientApplicationBuilder
@@ -1404,6 +1399,59 @@ namespace UIP_EConsent_API.Controllers
                 return false;
             return true;
         }
+
+        // Encrypt
+        private static string EncryptOtp(string otp)
+        {
+            using var aes = Aes.Create();
+            aes.Key = GetKey();
+            aes.IV = GetIV();
+            aes.Mode = CipherMode.CBC;
+            aes.Padding = PaddingMode.PKCS7;
+
+            using var encryptor = aes.CreateEncryptor();
+            var plainBytes = Encoding.UTF8.GetBytes(otp);
+            var cipherBytes = encryptor.TransformFinalBlock(
+                plainBytes, 0, plainBytes.Length);
+
+            return Convert.ToBase64String(cipherBytes);
+        }
+
+        //Decrypt
+        private static string DecryptOtp(string encryptedOtp)
+        {
+            using var aes = Aes.Create();
+            aes.Key = GetKey();
+            aes.IV = GetIV();
+            aes.Mode = CipherMode.CBC;
+            aes.Padding = PaddingMode.PKCS7;
+
+            using var decryptor = aes.CreateDecryptor();
+            var cipherBytes = Convert.FromBase64String(encryptedOtp);
+            var plainBytes = decryptor.TransformFinalBlock(
+                cipherBytes, 0, cipherBytes.Length);
+
+            return Encoding.UTF8.GetString(plainBytes);
+        }
+
+
+        private static byte[] GetKey()
+        {
+            var keyBase64 = Environment.GetEnvironmentVariable("OTP_AES_KEY")
+                ?? throw new Exception("Missing OTP_AES_KEY");
+
+            return Convert.FromBase64String(keyBase64);
+        }
+
+        private static byte[] GetIV()
+        {
+            var ivBase64 = Environment.GetEnvironmentVariable("OTP_AES_IV")
+                ?? throw new Exception("Missing OTP_AES_IV");
+
+            return Convert.FromBase64String(ivBase64);
+        }
+
+
         private async Task<IActionResult> UploadAttachmentsAsync(string listUrl, int itemId,
                                                                 List<IFormFile> files, ILogger logger,
                                                                 int maxRetries = SystemConstant.NumberLimitMaxUploadFileRetries,
@@ -1493,50 +1541,49 @@ namespace UIP_EConsent_API.Controllers
     }
 
 
-
     // Tạo một class để chứa request body
     public class FormResultSubmissionRequest
-{
-    [Required(ErrorMessage = "SubmissionToken is required.")]
-    public string SubmissionToken { get; set; }
-    [Required(ErrorMessage = "FormsSubmission is required.")]
-    public FormsSubmission FormsSubmission { get; set; }
-    [Required(ErrorMessage = "FormFieldsData is required.")]
-    public List<FormFieldsSubmission> FormFieldsData { get; set; }
-    [Required(ErrorMessage = "FormConsentsData is required.")]
-    public List<FormConsentsSubmission> FormConsentsData { get; set; }
-}
+    {
+        [Required(ErrorMessage = "SubmissionToken is required.")]
+        public string SubmissionToken { get; set; }
+        [Required(ErrorMessage = "FormsSubmission is required.")]
+        public FormsSubmission FormsSubmission { get; set; }
+        [Required(ErrorMessage = "FormFieldsData is required.")]
+        public List<FormFieldsSubmission> FormFieldsData { get; set; }
+        [Required(ErrorMessage = "FormConsentsData is required.")]
+        public List<FormConsentsSubmission> FormConsentsData { get; set; }
+    }
 
 
-public class RequestOtpModel
-{
-    [Required(ErrorMessage = "SubmissionToken is required.")]
-    public string SubmissionToken { get; set; }
+    public class RequestOtpModel
+    {
+        [Required(ErrorMessage = "SubmissionToken is required.")]
+        public string SubmissionToken { get; set; }
 
-    [Required(ErrorMessage = "EmailRequest is required.")]
-    public SendEmailRequest EmailRequest { get; set; }
-}
+        [Required(ErrorMessage = "EmailRequest is required.")]
+        public SendEmailRequest EmailRequest { get; set; }
+    }
 
-public class VerifyOtpRequest
-{
-    [Required(ErrorMessage = "SubmissionToken is required.")]
-    public string SubmissionToken { get; set; }
+    public class VerifyOtpRequest
+    {
+        [Required(ErrorMessage = "SubmissionToken is required.")]
+        public string SubmissionToken { get; set; }
 
-    [Required(ErrorMessage = "Otp is required.")]
-    public string Otp { get; set; }
+        [Required(ErrorMessage = "Otp is required.")]
+        public string Otp { get; set; }
 
-    [Required(ErrorMessage = "Verify is required.")]
-    public string Verify { get; set; }
-}
-public class VerifyWithdrawRequest
-{
-    [Required(ErrorMessage = "SubmissionToken is required.")]
-    public string SubmissionToken { get; set; }
+        [Required(ErrorMessage = "Verify is required.")]
+        public string Verify { get; set; }
+    }
+    public class VerifyWithdrawRequest
+    {
+        [Required(ErrorMessage = "SubmissionToken is required.")]
+        public string SubmissionToken { get; set; }
 
-    [Required(ErrorMessage = "GUIDSubmission is required.")]
-    public string GUIDSubmission { get; set; }
+        [Required(ErrorMessage = "GUIDSubmission is required.")]
+        public string GUIDSubmission { get; set; }
 
-    [Required(ErrorMessage = "DepartmentName is required.")]
-    public string DepartmentName { get; set; }
-}
+        [Required(ErrorMessage = "DepartmentName is required.")]
+        public string DepartmentName { get; set; }
+    }
 }

@@ -6,5 +6,6 @@ namespace UIP_EConsent_API.Repositories.Mails
     {
        Task<string> SendEmailAsync(string to, string subject, string htmlContent);
        Task<EmailTemplates> GetEmailTemplateByTemplateID(string templateID);
+       Task<string> SendEmailTemplateAsync(EmailTemplates emailTemplates);
     }
 }

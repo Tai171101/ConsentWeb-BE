@@ -750,10 +750,14 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
 
         private X509Certificate2 LoadCertificate()
         {
-            var thumbprint = _configuration["SPInfo:cert_thumbprint"];
-            var subject = _configuration["SPInfo:cert_subject"];
-            var certPath = _configuration["SPInfo:cert_path"];
-            var certPass = _configuration["SPInfo:cert_pass"];
+            //var thumbprint = _configuration["SPInfo:cert_thumbprint"];
+            //var subject = _configuration["SPInfo:cert_subject"];
+            //var certPath = _configuration["SPInfo:cert_path"];
+            //var certPass = _configuration["SPInfo:cert_pass"];
+            var certPath = Environment.GetEnvironmentVariable("CERT_PFX_PATH");
+            var certPass = Environment.GetEnvironmentVariable("CERT_PFX_PASSWORD");
+            var subject = Environment.GetEnvironmentVariable("CERT_PFX_SUBJECT");
+            var thumbprint = Environment.GetEnvironmentVariable("CERT_PFX_THUMBPRINT");
 
             X509Certificate2 cert = null;
 
