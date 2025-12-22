@@ -399,7 +399,7 @@ namespace UIP_EConsent_API.Controllers
                 return ApiResponseHelper.Error("Cannot determine IP address.");
             }
 
-            var cacheKey = $"ratelimit_{ipAddress}";
+            var cacheKey = $"ratelimit_{ipAddress}_{submissiontoken}_check_status";
             var hitCount = _cache.Get<int?>(cacheKey);
 
             if (hitCount.HasValue && hitCount >= SystemConstant.NumberLimitRequestForSubmitted * 1.5) // Cho phép so request mỗi phút
@@ -415,7 +415,7 @@ namespace UIP_EConsent_API.Controllers
 
             return ApiResponseHelper.OkOrFile(new
             {
-                StatusFormSubmission = submissionCheckStatus
+                StatusFormSubmission = submissionCheckStatus ?? "UNKNOWN"
             });
 
         }
@@ -451,7 +451,7 @@ namespace UIP_EConsent_API.Controllers
                     return ApiResponseHelper.Error("Cannot determine IP address.");
                 }
 
-                var cacheKey = $"ratelimit_{ipAddress}";
+                var cacheKey = $"ratelimit_{ipAddress}_{request.SubmissionToken}_submit";
                 var hitCount = _cache.Get<int?>(cacheKey);
 
                 if (hitCount.HasValue && hitCount >= SystemConstant.NumberLimitRequestForSubmitted) // Cho phép so request mỗi phút
@@ -714,7 +714,7 @@ namespace UIP_EConsent_API.Controllers
                     return ApiResponseHelper.Error("Cannot determine IP address.");
                 }
 
-                var cacheKey = $"ratelimit_{ipAddress}";
+                var cacheKey = $"ratelimit_{ipAddress}_{request.SubmissionToken}_request_otp";
                 var hitCount = _cache.Get<int?>(cacheKey);
 
                 if (hitCount.HasValue && hitCount >= SystemConstant.NumberLimitRequestForSubmitted) // Cho phép so request mỗi phút
@@ -727,6 +727,7 @@ namespace UIP_EConsent_API.Controllers
                 _cache.Set(cacheKey, (hitCount ?? 0) + 1, TimeSpan.FromMinutes(1));
 
                 // --- LỚP BẢO VỆ 2: ONE-TIME TOKEN ---
+
                 if (string.IsNullOrEmpty(request.SubmissionToken) || !_cache.TryGetValue($"submission:{request.SubmissionToken}", out _))
                 {
                     return ApiResponseHelper.Error("Invalid or missing submission token.");
@@ -830,14 +831,16 @@ namespace UIP_EConsent_API.Controllers
                         .FirstOrDefault();
 
                 // FE Base URL
-                var feBase = _configuration["ApiSettings:FrontendBaseUrl"];
+                //var feBase = _configuration["ApiSettings:FrontendBaseUrl"];
+                var statusRunForTrigger = _configuration["ApiSettings:StatusRun"];
+                var feBase = Environment.GetEnvironmentVariable("FrontendBaseUrl");
 
                 // Build FE link cho email
                 var verifyLink = $"{feBase}consentform"
                             + $"?lang={submissionCache.Language}"
                             + $"&guid={submissionCache.GUID_Form}"
                             + $"&dept={submissionCache.DepartmentName}"
-                            + $"&submissiontoken={submissionCache.GUID_Submission}"
+                            + $"&submissiontoken={request.SubmissionToken}"
                             + $"&verify=link"
                             + $"&otp={decryptOtp}";
 
@@ -878,7 +881,7 @@ namespace UIP_EConsent_API.Controllers
                     ["Form_Submission_IdValue"] = submissionCache.FormSubmissionId,
                     ["Trigger_Type"] = "Demo Otp",
                     ["Submission_Token"] = request.SubmissionToken,
-                    ["Status"] = "Dev2"
+                    ["Status"] = statusRunForTrigger
                 };
 
                 var urlCreateTrigger = "_api/web/lists/getbytitle('ECW-CreateTriggers')/items";
@@ -928,7 +931,7 @@ namespace UIP_EConsent_API.Controllers
                     return ApiResponseHelper.Error("Cannot determine IP address.");
                 }
 
-                var cacheKey = $"ratelimit_{ipAddress}";
+                var cacheKey = $"ratelimit_{ipAddress}_{request.SubmissionToken}_verify_otp";
                 var hitCount = _cache.Get<int?>(cacheKey);
 
                 if (hitCount.HasValue && hitCount >= SystemConstant.NumberLimitRequestForSubmitted) // Cho phép so request mỗi phút
@@ -941,7 +944,7 @@ namespace UIP_EConsent_API.Controllers
                 _cache.Set(cacheKey, (hitCount ?? 0) + 1, TimeSpan.FromMinutes(1));
 
                 // --- LỚP BẢO VỆ 2: ONE-TIME TOKEN ---
-                if (string.IsNullOrEmpty(request.SubmissionToken) || !_cache.TryGetValue($"submission:{request.SubmissionToken}", out _))
+                if (string.IsNullOrWhiteSpace(request.SubmissionToken) || !_cache.TryGetValue($"submission:{request.SubmissionToken}", out _))
                 {
                     return ApiResponseHelper.Error("Invalid or missing submission token.");
                 }
@@ -954,11 +957,22 @@ namespace UIP_EConsent_API.Controllers
                 var otpKey = $"otp:{submissionCache.FormSubmissionId}";
                 var cachedOtp = _cache.Get<string>(otpKey);
 
-                if (cachedOtp == null || submissionCache.OtpLogId == null)
+                if (string.IsNullOrWhiteSpace(cachedOtp) || submissionCache.OtpLogId == null)
                     return ApiResponseHelper.Error("OTP code expired.");
 
-                if (request.Otp != DecryptOtp(cachedOtp))
+                string decryptedOtp;
+                try
+                {
+                    decryptedOtp = string.IsNullOrWhiteSpace(cachedOtp) ? null : DecryptOtp(cachedOtp);
+                }
+                catch
+                {
                     return ApiResponseHelper.Error("Invalid OTP code.");
+                }
+                if (!string.Equals(request.Otp, decryptedOtp, StringComparison.Ordinal))
+                {
+                    return ApiResponseHelper.Error("Invalid OTP code.");
+                }
 
                 // --- CẬP NHẬT TRẠNG THÁI OTP ---
                 var urlFormsSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items({submissionCache.FormSubmissionId})";
@@ -991,13 +1005,14 @@ namespace UIP_EConsent_API.Controllers
                 {
                     return ApiResponseHelper.Error(resultOtpLogItemUpdate.ResultObj ?? "Error while updating Otp Log.");
                 }
+                var statusRunForTrigger = _configuration["ApiSettings:StatusRun"];
                 // Tạo object CreateTrigger
                 var createTriggerItem = new System.Text.Json.Nodes.JsonObject
                 {
                     ["Title"] = submissionCache.FormSubmissionId.ToString(),
                     ["Form_Submission_IdValue"] = submissionCache.FormSubmissionId,
                     ["Trigger_Type"] = "Email Success And PDF",
-                    ["Status"] = "Dev"
+                    ["Status"] = statusRunForTrigger
                 };
 
                 var resultCreateTriggerItem = await _sharepointRepository.PostItemAsync<object>(urlCreateTrigger, createTriggerItem);
@@ -1024,7 +1039,7 @@ namespace UIP_EConsent_API.Controllers
             }
         }
 
-        // POST: api/<SharepointsController>/verify-otp
+        // POST: api/<SharepointsController>/verify-withdraw
         [AllowAnonymous]
         [HttpPost("verify-withdraw")]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
@@ -1043,7 +1058,7 @@ namespace UIP_EConsent_API.Controllers
                     return ApiResponseHelper.Error("Cannot determine IP address.");
                 }
 
-                var cacheKey = $"ratelimit_{ipAddress}";
+                var cacheKey = $"ratelimit_{ipAddress}_{request.SubmissionToken}_verify_withdraw";
                 var hitCount = _cache.Get<int?>(cacheKey);
 
                 if (hitCount.HasValue && hitCount >= SystemConstant.NumberLimitRequestForSubmitted) // Cho phép so request mỗi phút
@@ -1131,14 +1146,14 @@ namespace UIP_EConsent_API.Controllers
                     {
                         return ApiResponseHelper.Error("Some lists failed to delete.");
                     }
-
+                    var statusRunForTrigger = _configuration["ApiSettings:StatusRun"];
                     // Tạo object CreateTrigger Demo email withdraw
                     var createTriggerItem = new System.Text.Json.Nodes.JsonObject
                     {
                         ["Title"] = rawFormSubmissions.ID.ToString(),
                         ["Form_Submission_IdValue"] = rawFormSubmissions.ID,
-                        ["Trigger_Type"] = "Demo Withdraw",
-                        ["Status"] = "Dev"
+                        ["Trigger_Type"] = "Send Withdraw",
+                        ["Status"] = statusRunForTrigger
                     };
 
                     var urlCreateTrigger = "_api/web/lists/getbytitle('ECW-CreateTriggers')/items";

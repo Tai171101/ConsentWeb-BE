@@ -112,7 +112,14 @@ var app = builder.Build();
 app.UseRouting();
 
 app.UseSwagger();
+//reverse proxy
 app.UseSwaggerUI(c =>
+{
+    c.SwaggerEndpoint("/swagger/v1/swagger.json", "UIP E-Consent API v1");
+    c.RoutePrefix = "swagger";
+});
+//Localhost
+/*app.UseSwaggerUI(c =>
 {
     if (app.Environment.IsDevelopment() || app.Environment.IsProduction())
     {
@@ -120,7 +127,7 @@ app.UseSwaggerUI(c =>
         c.RoutePrefix = string.Empty;
     }
 }
-);
+);*/
 
 app.UseHttpsRedirection();
 
