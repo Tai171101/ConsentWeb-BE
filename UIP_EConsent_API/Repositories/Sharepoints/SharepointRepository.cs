@@ -197,6 +197,29 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
 
         public async Task<ApiResult<int>> QueryUserId(string email)
         {
+            // Fixed per Pentest Finding: OData Injection trong QueryUserId - Email Input
+            // Security: Sanitize email to prevent OData injection
+            if (string.IsNullOrWhiteSpace(email))
+            {
+                return new ApiErrorResult<int>("Email is required.");
+            }
+
+            // Remove single quotes and OData operators to prevent injection
+            var sanitizedEmail = email.Replace("'", "''"); // Escape single quotes for OData
+            sanitizedEmail = sanitizedEmail.Replace(" eq ", string.Empty, StringComparison.OrdinalIgnoreCase)
+                                          .Replace(" ne ", string.Empty, StringComparison.OrdinalIgnoreCase)
+                                          .Replace(" and ", string.Empty, StringComparison.OrdinalIgnoreCase)
+                                          .Replace(" or ", string.Empty, StringComparison.OrdinalIgnoreCase)
+                                          .Replace("(", string.Empty)
+                                          .Replace(")", string.Empty)
+                                          .Replace("$", string.Empty);
+
+            // Validate email format (basic check)
+            if (sanitizedEmail.Length > 254 || !sanitizedEmail.Contains("@"))
+            {
+                return new ApiErrorResult<int>("Invalid email format.");
+            }
+
             var accessToken = await GetAccessToken();
 
             using var client = _httpClientFactory.CreateClient();
@@ -204,8 +227,8 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
             client.DefaultRequestHeaders.Add("Accept", "application/json;odata=verbose");
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 
-            // Define the endpoint to get user by email
-            var endpoint = $"_api/web/siteusers/getbyemail('{email}')";
+            // Define the endpoint to get user by email - use sanitized email
+            var endpoint = $"_api/web/siteusers/getbyemail('{sanitizedEmail}')";
 
             // Make the GET request to retrieve user information
             var response = await client.GetAsync(endpoint);
@@ -220,12 +243,26 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
                 return new ApiSuccessResult<int>(userId);
             }
 
-            // Return error if the response is not successful
-            return new ApiErrorResult<int>(await response.Content.ReadAsStringAsync());
+            // Security: Don't expose SharePoint error details
+            return new ApiErrorResult<int>("Failed to retrieve user information.");
         }
 
         public async Task<ApiResult<List<int>>> QueryUserIds(List<string> emails)
         {
+            // Fixed per Pentest Finding: OData Injection trong QueryUserIds - Email Input
+            // Security: Validate and limit input
+            if (emails == null || emails.Count == 0)
+            {
+                return new ApiErrorResult<List<int>>("Email list is required.");
+            }
+
+            // Security: Limit number of emails to prevent abuse
+            const int maxEmails = 100;
+            if (emails.Count > maxEmails)
+            {
+                return new ApiErrorResult<List<int>>($"Exceeded maximum emails limit ({maxEmails}).");
+            }
+
             var accessToken = await GetAccessToken();
 
             using var client = _httpClientFactory.CreateClient();
@@ -238,8 +275,32 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
 
             foreach (var email in emails)
             {
-                // Define the endpoint to get user by email
-                var endpoint = $"_api/web/siteusers/getbyemail('{email}')";
+                // Security: Sanitize email to prevent OData injection
+                if (string.IsNullOrWhiteSpace(email))
+                {
+                    errors.Add("Empty email address provided.");
+                    continue;
+                }
+
+                // Remove single quotes and OData operators to prevent injection
+                var sanitizedEmail = email.Replace("'", "''"); // Escape single quotes for OData
+                sanitizedEmail = sanitizedEmail.Replace(" eq ", string.Empty, StringComparison.OrdinalIgnoreCase)
+                                              .Replace(" ne ", string.Empty, StringComparison.OrdinalIgnoreCase)
+                                              .Replace(" and ", string.Empty, StringComparison.OrdinalIgnoreCase)
+                                              .Replace(" or ", string.Empty, StringComparison.OrdinalIgnoreCase)
+                                              .Replace("(", string.Empty)
+                                              .Replace(")", string.Empty)
+                                              .Replace("$", string.Empty);
+
+                // Validate email format (basic check)
+                if (sanitizedEmail.Length > 254 || !sanitizedEmail.Contains("@"))
+                {
+                    errors.Add($"Invalid email format: {email}");
+                    continue;
+                }
+
+                // Define the endpoint to get user by email - use sanitized email
+                var endpoint = $"_api/web/siteusers/getbyemail('{sanitizedEmail}')";
 
                 // Make the GET request to retrieve user information
                 var response = await client.GetAsync(endpoint);
@@ -255,14 +316,14 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
                 }
                 else
                 {
-                    // Log or handle the error for this email
-                    errors.Add($"Failed to retrieve user ID for email {email}: {response.StatusCode}");
+                    // Security: Don't expose detailed error information
+                    errors.Add($"Failed to retrieve user ID for email.");
                 }
             }
 
             if (errors.Any())
             {
-                return new ApiErrorResult<List<int>>(string.Join("; ", errors));
+                return new ApiErrorResult<List<int>>("Some emails failed to retrieve user IDs.");
             }
 
             return new ApiSuccessResult<List<int>>(userIds);
@@ -327,59 +388,111 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
         #region Update
         public async Task<ApiResult<object>> GetItemsAsync(string url)
         {
-            var accessToken = await GetAccessToken();
-
-            var client = _httpClientFactory.CreateClient();
-            client.BaseAddress = new Uri(_configuration["ApiSettings:GatewayAddress"]);
-            client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-            var response = await client.GetAsync(url);
-
-            if (response.IsSuccessStatusCode)
+            try
             {
-                var contentType = response.Content.Headers.ContentType.MediaType;
-                if (contentType.Equals("application/json", StringComparison.OrdinalIgnoreCase))
+                var accessToken = await GetAccessToken();
+
+                var client = _httpClientFactory.CreateClient();
+                client.BaseAddress = new Uri(_configuration["ApiSettings:GatewayAddress"]);
+                client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                var response = await client.GetAsync(url);
+
+                if (response.IsSuccessStatusCode)
                 {
-                    var result = await response.Content.ReadFromJsonAsync<object>();
-                    return new ApiSuccessResult<object>(result);
+                    var contentType = response.Content.Headers.ContentType.MediaType;
+                    if (contentType.Equals("application/json", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var result = await response.Content.ReadFromJsonAsync<object>();
+                        return new ApiSuccessResult<object>(result);
+                    }
+                    else
+                    {
+                        var bytes = await response.Content.ReadAsByteArrayAsync();
+                        var fileName = response.Content.Headers.ContentDisposition.FileName;
+                        // Do something with the file stream
+                        return new ApiSuccessResult<object>(bytes);
+                    }
                 }
-                else
+
+                // ===== Security: internal logging only =====
+                try
                 {
-                    var bytes = await response.Content.ReadAsByteArrayAsync();
-                    var fileName = response.Content.Headers.ContentDisposition.FileName;
-                    // Do something with the file stream
-                    return new ApiSuccessResult<object>(bytes);
+                    var errorBody = await response.Content.ReadAsStringAsync();
+                    Console.WriteLine(
+                        $"[SharePoint API Error] Status: {response.StatusCode}, Body: {errorBody}");
                 }
+                catch
+                {
+                    // Ignore logging failure
+                }
+
+                // ===== Client-safe error message =====
+                return response.StatusCode switch
+                {
+                    System.Net.HttpStatusCode.Unauthorized =>
+                        new ApiErrorResult<object>("Unauthorized access to SharePoint."),
+
+                    System.Net.HttpStatusCode.Forbidden =>
+                        new ApiErrorResult<object>("Access to SharePoint resource is forbidden."),
+
+                    System.Net.HttpStatusCode.NotFound =>
+                        new ApiErrorResult<object>("SharePoint resource not found."),
+
+                    _ =>
+                        new ApiErrorResult<object>("Failed to retrieve data from SharePoint.")
+                };
             }
-            return new ApiErrorResult<object>(response.Content.ReadFromJsonAsync<object>());
+            catch (Exception ex)
+            {
+                // ===== Security: log internal, hide detail =====
+                Console.WriteLine($"[GetItemsAsync Exception] {ex}");
+
+                return new ApiErrorResult<object>(
+                    "Unexpected error occurred while processing the request."
+                );
+            }
         }
 
 
         public async Task<ApiResult<T>> PostFileAsync<T>(string url, IFormFile file)
         {
-            var accessToken = await GetAccessToken();
+            try
+            {
+                var accessToken = await GetAccessToken();
 
-            using var client = _httpClientFactory.CreateClient();
-            client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                using var client = _httpClientFactory.CreateClient();
+                client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 
-            using var streamContent = new StreamContent(file.OpenReadStream());
+                using var streamContent = new StreamContent(file.OpenReadStream());
 
-            var response = await client.PostAsync(url, streamContent);
+                var response = await client.PostAsync(url, streamContent);
 
-            return await ProcessResponse<T>(response);
+                return await ProcessResponse<T>(response);
+            }
+            catch (Exception ex)
+            {
+                // Security: Log internally but don't expose exception details
+                Console.WriteLine($"Error in PostFileAsync: {ex.Message}");
+                return new ApiErrorResult<T>(default(T));
+            }
         }
 
         public async Task<ApiResult<T>> UploadAttachmentAsync<T>(
             string listUrl, int itemId, string fileName, byte[] fileContent)
         {
+            // Security: Sanitize filename to prevent path traversal
+            var sanitizedFileName = SanitizeFileName(fileName);
+
             var accessToken = await GetAccessToken();
             var client = _httpClientFactory.CreateClient();
             client.BaseAddress = new Uri(_configuration["ApiSettings:GatewayAddress"]);
             client.DefaultRequestHeaders.Add("Accept", "application/json;odata=verbose");
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 
-            var uploadUrl = $"{listUrl}({itemId})/AttachmentFiles/add(FileName='{Uri.EscapeDataString(fileName)}')";
+            // Security: Use sanitized filename and escape for OData
+            var uploadUrl = $"{listUrl}({itemId})/AttachmentFiles/add(FileName='{Uri.EscapeDataString(sanitizedFileName)}')";
 
             using var content = new ByteArrayContent(fileContent);
             content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
@@ -391,107 +504,213 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
 
         public async Task<ApiResult<T>> PostItemAsync<T>(string url, JsonObject item)
         {
-            var accessToken = await GetAccessToken();
-            var client = _httpClientFactory.CreateClient();
-            client.BaseAddress = new Uri(_configuration["ApiSettings:GatewayAddress"]);
-            client.DefaultRequestHeaders.Add("Accept", "application/json;odata=verbose");
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-            var httpContent = new StringContent(item.ToJsonString(), Encoding.UTF8, "application/json");
+            try
+            {
+                var accessToken = await GetAccessToken();
+                var client = _httpClientFactory.CreateClient();
+                client.BaseAddress = new Uri(_configuration["ApiSettings:GatewayAddress"]);
+                client.DefaultRequestHeaders.Add("Accept", "application/json;odata=verbose");
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+                var httpContent = new StringContent(item.ToJsonString(), Encoding.UTF8, "application/json");
 
-            var response = await client.PostAsync(url, httpContent);
+                var response = await client.PostAsync(url, httpContent);
 
-            return await ProcessResponse<T>(response);
+                return await ProcessResponse<T>(response);
+            }
+            catch (Exception ex)
+            {
+                // Security: Log internally but don't expose exception details
+                Console.WriteLine($"Error in PostItemAsync: {ex.Message}");
+                return new ApiErrorResult<T>(default(T));
+            }
         }
 
         public async Task<ApiResult<T>> PutFileAsync<T>(string url, IFormFile file)
         {
-            var accessToken = await GetAccessToken();
-
-            using var client = _httpClientFactory.CreateClient();
-            client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
-            client.DefaultRequestHeaders.Add("X-HTTP-Method", "PUT");
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-
-            using var streamContent = new StreamContent(file.OpenReadStream());
-
-            var response = await client.PostAsync(url, streamContent);
-
-            if (response.IsSuccessStatusCode)
+            try
             {
-                return new ApiSuccessResult<T>();
+                var accessToken = await GetAccessToken();
+
+                using var client = _httpClientFactory.CreateClient();
+                client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
+                client.DefaultRequestHeaders.Add("X-HTTP-Method", "PUT");
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+
+                using var streamContent = new StreamContent(file.OpenReadStream());
+
+                var response = await client.PostAsync(url, streamContent);
+
+                if (response.IsSuccessStatusCode)
+                {
+                    return new ApiSuccessResult<T>();
+                }
+                // Security: Don't expose SharePoint error details
+                try
+                {
+                    var errorContent = await response.Content.ReadAsStringAsync();
+                    Console.WriteLine($"SharePoint API error: {response.StatusCode} - {errorContent}");
+                }
+                catch
+                {
+                    // Ignore logging errors
+                }
+
+                return new ApiErrorResult<T>(default(T));
             }
-            return new ApiErrorResult<T>(await response.Content.ReadFromJsonAsync<T>());
+            catch (Exception ex)
+            {
+                // Security: Log internally but don't expose exception details
+                Console.WriteLine($"Error in PutFileAsync: {ex.Message}");
+                return new ApiErrorResult<T>(default(T));
+            }
         }
 
         public async Task<ApiResult<T>> PutItemAsync<T>(string url, JsonObject item)
         {
-            var accessToken = await GetAccessToken();
-
-            using var client = _httpClientFactory.CreateClient();
-            client.BaseAddress = new Uri(_configuration["ApiSettings:GatewayAddress"]);
-            client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
-            client.DefaultRequestHeaders.Add("X-HTTP-Method", "MERGE");
-            client.DefaultRequestHeaders.Add("IF-MATCH", "*");
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-
-
-            var httpContent = new StringContent(item.ToJsonString(), Encoding.UTF8, "application/json");
-
-            var response = await client.PostAsync(url, httpContent);
-
-            if (response.IsSuccessStatusCode)
+            try
             {
-                return new ApiSuccessResult<T>();
+                var accessToken = await GetAccessToken();
+
+                using var client = _httpClientFactory.CreateClient();
+                client.BaseAddress = new Uri(_configuration["ApiSettings:GatewayAddress"]);
+                client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
+                client.DefaultRequestHeaders.Add("X-HTTP-Method", "MERGE");
+                client.DefaultRequestHeaders.Add("IF-MATCH", "*");
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+
+
+                var httpContent = new StringContent(item.ToJsonString(), Encoding.UTF8, "application/json");
+
+                var response = await client.PostAsync(url, httpContent);
+
+                if (response.IsSuccessStatusCode)
+                {
+                    return new ApiSuccessResult<T>();
+                }
+                // Security: Don't expose SharePoint error details
+                try
+                {
+                    var errorContent = await response.Content.ReadAsStringAsync();
+                    Console.WriteLine($"SharePoint API error: {response.StatusCode} - {errorContent}");
+                }
+                catch
+                {
+                    // Ignore logging errors
+                }
+
+                return new ApiErrorResult<T>(default(T));
             }
-            return new ApiErrorResult<T>(await response.Content.ReadFromJsonAsync<T>());
+            catch (Exception ex)
+            {
+                // Security: Log internally but don't expose exception details
+                Console.WriteLine($"Error in PutItemAsync: {ex.Message}");
+                return new ApiErrorResult<T>(default(T));
+            }
 
         }
         public async Task<ApiResult<T>> DeleteItemAsync<T>(string url)
         {
-            var accessToken = await GetAccessToken();
-
-            using var client = _httpClientFactory.CreateClient();
-            client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
-            client.DefaultRequestHeaders.Add("X-HTTP-Method", "DELETE");
-            client.DefaultRequestHeaders.Add("If-Match", "*");
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-
-            var response = await client.DeleteAsync(url);
-
-            if (response.IsSuccessStatusCode)
+            try
             {
-                return new ApiSuccessResult<T>();
+                var accessToken = await GetAccessToken();
+
+                using var client = _httpClientFactory.CreateClient();
+                client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
+                client.DefaultRequestHeaders.Add("X-HTTP-Method", "DELETE");
+                client.DefaultRequestHeaders.Add("If-Match", "*");
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+
+                var response = await client.DeleteAsync(url);
+
+                if (response.IsSuccessStatusCode)
+                {
+                    return new ApiSuccessResult<T>();
+                }
+
+                // Security: Don't expose SharePoint error details
+                try
+                {
+                    var errorContent = await response.Content.ReadAsStringAsync();
+                    Console.WriteLine($"SharePoint API error: {response.StatusCode} - {errorContent}");
+                }
+                catch
+                {
+                    // Ignore logging errors
+                }
+
+                return new ApiErrorResult<T>(default(T));
             }
-            return new ApiErrorResult<T>(await response.Content.ReadFromJsonAsync<T>());
+            catch (Exception ex)
+            {
+                // Security: Log internally but don't expose exception details
+                Console.WriteLine($"Error in DeleteItemAsync: {ex.Message}");
+                return new ApiErrorResult<T>(default(T));
+            }
         }
 
         public async Task<ApiResult<T>> DeleteItemAsyncSimpleUrl<T>(string url)
         {
-            var accessToken = await GetAccessToken();
-
-            using var client = _httpClientFactory.CreateClient();
-            client.BaseAddress = new Uri(_configuration["ApiSettings:GatewayAddress"]);
-            client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
-            client.DefaultRequestHeaders.Add("X-HTTP-Method", "DELETE");
-            client.DefaultRequestHeaders.Add("If-Match", "*");
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-
-            var response = await client.DeleteAsync(url);
-
-            if (response.IsSuccessStatusCode)
+            try
             {
-                return new ApiSuccessResult<T>();
+                var accessToken = await GetAccessToken();
+
+                using var client = _httpClientFactory.CreateClient();
+                client.BaseAddress = new Uri(_configuration["ApiSettings:GatewayAddress"]);
+                client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
+                client.DefaultRequestHeaders.Add("X-HTTP-Method", "DELETE");
+                client.DefaultRequestHeaders.Add("If-Match", "*");
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+
+                var response = await client.DeleteAsync(url);
+
+                if (response.IsSuccessStatusCode)
+                {
+                    return new ApiSuccessResult<T>();
+                }
+
+                // Security: Don't expose SharePoint error details
+                try
+                {
+                    var errorContent = await response.Content.ReadAsStringAsync();
+                    Console.WriteLine($"SharePoint API error: {response.StatusCode} - {errorContent}");
+                }
+                catch
+                {
+                    // Ignore logging errors
+                }
+
+                return new ApiErrorResult<T>(default(T));
             }
-            return new ApiErrorResult<T>(await response.Content.ReadFromJsonAsync<T>());
+            catch (Exception ex)
+            {
+                // Security: Log internally but don't expose exception details
+                Console.WriteLine($"Error in DeleteItemAsyncSimpleUrl: {ex.Message}");
+                return new ApiErrorResult<T>(default(T));
+            }
         }
 
         public async Task<ApiResult<object>> DeleteItemsAsync(string listName, IEnumerable<int> itemIds)
         {
+            // Security: Validate listName to prevent injection
+            if (string.IsNullOrWhiteSpace(listName) || listName.Length > 100)
+            {
+                return new ApiErrorResult<object>("Invalid list name.");
+            }
+
+            // Security: Sanitize listName
+            var sanitizedListName = listName.Replace("'", string.Empty);
+
+            // Security: Validate and limit itemIds
+            var validItemIds = itemIds?.Where(id => id > 0 && id <= int.MaxValue).Take(1000).ToList();
+            if (validItemIds == null || !validItemIds.Any())
+            {
+                return new ApiErrorResult<object>("No valid item IDs provided.");
+            }
             var tasks = new List<Task<ApiResult<object>>>();
 
-            foreach (var id in itemIds)
+            foreach (var id in validItemIds)
             {
-                var url = $"_api/web/lists/getbytitle('{listName}')/items({id})";
+                var url = $"_api/web/lists/getbytitle('{sanitizedListName}')/items({id})";
                 tasks.Add(DeleteItemAsyncSimpleUrl<object>(url));
             }
 
@@ -515,13 +734,27 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
 
         private async Task<ApiResult<T>> ProcessResponse<T>(HttpResponseMessage response)
         {
-            var content = await response.Content.ReadFromJsonAsync<T>();
-
             if (response.IsSuccessStatusCode)
             {
+                var content = await response.Content.ReadFromJsonAsync<T>();
                 return new ApiSuccessResult<T>(content);
             }
-            return new ApiErrorResult<T>(content);
+
+            // Security: Don't expose internal SharePoint error details to clients
+            // Log the actual error internally but return generic message
+            try
+            {
+                var errorContent = await response.Content.ReadAsStringAsync();
+                // Log error details internally (in production, use proper logging)
+                Console.WriteLine($"SharePoint API error: {response.StatusCode} - {errorContent}");
+            }
+            catch
+            {
+                // Ignore logging errors
+            }
+
+            // Return generic error message
+            return new ApiErrorResult<T>(default(T));
         }
         public async Task<string> GetAccessToken()
         {
@@ -561,6 +794,30 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
 
         public async Task<ApiResult<T>> PostItemsAsync<T>(string url, List<JsonObject> items)
         {
+            // Security: Validate URL and items as defense-in-depth (controller also validates)
+            if (string.IsNullOrWhiteSpace(url))
+            {
+                return new ApiErrorResult<T>("URL parameter is required.");
+            }
+
+            // Security: Validate items list
+            if (items == null || items.Count == 0)
+            {
+                return new ApiErrorResult<T>("Items list is required and cannot be empty.");
+            }
+
+            // Security: Enforce maximum items limit to prevent DoS
+            const int maxItemsPerBatch = 100;
+            if (items.Count > maxItemsPerBatch)
+            {
+                return new ApiErrorResult<T>($"Exceeded maximum items limit ({maxItemsPerBatch}).");
+            }
+
+            // Security: Validate URL format contains list name (basic check)
+            if (!url.Contains("getbytitle('") || !url.Contains("')"))
+            {
+                return new ApiErrorResult<T>("Invalid URL format.");
+            }
             var accessToken = await GetAccessToken();
 
             using var client = _httpClientFactory.CreateClient();
@@ -622,6 +879,25 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
 
         public async Task<ApiResult<object>> PostItemsAsyncFixMultiSave(string listName, List<JsonObject> items)
         {
+            // Security: Enforce maximum items limit to prevent DoS
+            const int maxItemsPerBatch = 500;
+            if (items == null || items.Count == 0)
+            {
+                return new ApiResult<object> { IsSuccessed = false, Message = "Items list is empty." };
+            }
+            if (items.Count > maxItemsPerBatch)
+            {
+                return new ApiResult<object> { IsSuccessed = false, Message = $"Exceeded maximum items limit ({maxItemsPerBatch})." };
+            }
+
+            // Security: Validate listName format
+            if (string.IsNullOrWhiteSpace(listName) || listName.Length > 100)
+            {
+                return new ApiResult<object> { IsSuccessed = false, Message = "Invalid list name." };
+            }
+
+            // Security: Sanitize listName - remove single quotes to prevent injection
+            var sanitizedListName = listName.Replace("'", string.Empty);
             var accessToken = await GetAccessToken();
             using var client = _httpClientFactory.CreateClient();
             string fullUrl = _configuration["ApiSettings:GatewayAddress"];
@@ -630,8 +906,8 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
             client.DefaultRequestHeaders.Add("Accept", "application/json;odata=nometadata");
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
 
-            // Lấy ListItemEntityTypeFullName
-            var listInfoResp = await client.GetAsync($"{path}_api/web/lists/getbytitle('{listName}')?$select=ListItemEntityTypeFullName");
+            // Lấy ListItemEntityTypeFullName - Use sanitized listName
+            var listInfoResp = await client.GetAsync($"{path}_api/web/lists/getbytitle('{sanitizedListName}')?$select=ListItemEntityTypeFullName");
             listInfoResp.EnsureSuccessStatusCode();
             var listInfoJson = JsonNode.Parse(await listInfoResp.Content.ReadAsStringAsync());
             var entityType = listInfoJson?["ListItemEntityTypeFullName"]?.ToString();
@@ -644,7 +920,7 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
                 var item = JsonNode.Parse(items[0].ToJsonString()) as JsonObject;
                 var json = item.ToJsonString();
                 var resp = await client.PostAsync(
-                    $"{path}_api/web/lists/getbytitle('{listName}')/items",
+                    $"{path}_api/web/lists/getbytitle('{sanitizedListName}')/items",
                     new StringContent(json, Encoding.UTF8, "application/json"));
                 var content = await resp.Content.ReadAsStringAsync();
 
@@ -681,7 +957,7 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
                 sb.AppendLine("Content-Type: application/http");
                 sb.AppendLine("Content-Transfer-Encoding: binary");
                 sb.AppendLine();
-                sb.AppendLine($"POST {path}_api/web/lists/getbytitle('{listName}')/items HTTP/1.1");
+                sb.AppendLine($"POST {path}_api/web/lists/getbytitle('{sanitizedListName}')/items HTTP/1.1");
                 sb.AppendLine("Content-Type: application/json;odata=verbose");
                 sb.AppendLine();
                 sb.AppendLine(item.ToJsonString());
@@ -794,6 +1070,50 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
             );
 
             return cert;
+        }
+        // Security: Sanitize filename to prevent path traversal and injection
+        private static string SanitizeFileName(string? fileName)
+        {
+            if (string.IsNullOrWhiteSpace(fileName))
+                throw new ArgumentException("File name is required.");
+
+            // Get only the filename without path to prevent directory traversal
+            var safeFileName = Path.GetFileName(fileName);
+
+            // Remove any remaining path separators
+            safeFileName = safeFileName.Replace("/", string.Empty)
+                                      .Replace("\\", string.Empty)
+                                      .Replace("..", string.Empty);
+
+            // Whitelist: only allow alphanumeric, dot, underscore, dash, and space
+            var allowedChars = new Regex(@"^[a-zA-Z0-9._\-\s]+$");
+            if (!allowedChars.IsMatch(safeFileName))
+            {
+                // Remove invalid characters, keep only allowed ones
+                var sb = new StringBuilder();
+                foreach (var c in safeFileName)
+                {
+                    if (char.IsLetterOrDigit(c) || c == '.' || c == '_' || c == '-' || c == ' ')
+                        sb.Append(c);
+                }
+                safeFileName = sb.ToString();
+            }
+
+            // Enforce maximum length
+            if (safeFileName.Length > 255)
+            {
+                var ext = Path.GetExtension(safeFileName);
+                var nameWithoutExt = Path.GetFileNameWithoutExtension(safeFileName);
+                var maxNameLength = 255 - ext.Length;
+                safeFileName = nameWithoutExt.Length > maxNameLength
+                    ? nameWithoutExt.Substring(0, maxNameLength) + ext
+                    : safeFileName;
+            }
+
+            if (string.IsNullOrWhiteSpace(safeFileName))
+                throw new ArgumentException("File name contains only invalid characters.");
+
+            return safeFileName;
         }
 
         #endregion

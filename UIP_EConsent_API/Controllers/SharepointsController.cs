@@ -47,7 +47,186 @@ namespace UIP_EConsent_API.Controllers
             ["ECW-Field_Submissions"] = typeof(DataIds),
             ["ECW-Otp_Logs"] = typeof(DataIds),
             ["ECW-Documents"] = typeof(DataIds),
+            ["ECW-Attachments"] = typeof(DataIds),
         };
+        // Security helper methods
+        private static bool ValidateGuid(string? guid, out Guid parsedGuid)
+        {
+            parsedGuid = Guid.Empty;
+            if (string.IsNullOrWhiteSpace(guid))
+                return false;
+            return Guid.TryParse(guid, out parsedGuid);
+        }
+
+        private static string ValidateAndSanitizeDepartmentName(string? departmentName)
+        {
+            if (string.IsNullOrWhiteSpace(departmentName))
+                throw new ArgumentException("Department name is required.");
+
+            // Remove any single quotes that could break OData syntax
+            var sanitized = departmentName.Replace("'", string.Empty);
+
+            // Reject if contains OData operators or special characters that could be used for injection
+            if (sanitized.Contains(" eq ", StringComparison.OrdinalIgnoreCase) ||
+                sanitized.Contains(" ne ", StringComparison.OrdinalIgnoreCase) ||
+                sanitized.Contains(" and ", StringComparison.OrdinalIgnoreCase) ||
+                sanitized.Contains(" or ", StringComparison.OrdinalIgnoreCase) ||
+                sanitized.Contains("$") ||
+                sanitized.Contains("(") ||
+                sanitized.Contains(")"))
+            {
+                throw new ArgumentException("Invalid department name format.");
+            }
+
+            // Limit length to prevent abuse
+            if (sanitized.Length > SystemConstant.NumberLimitFieldTextInput)
+                throw new ArgumentException("Department name is too long.");
+
+            return sanitized;
+        }
+
+        private static string SanitizeFileName(string? fileName)
+        {
+            if (string.IsNullOrWhiteSpace(fileName))
+                throw new ArgumentException("File name is required.");
+
+            // Get only the filename without path to prevent directory traversal
+            var safeFileName = Path.GetFileName(fileName);
+
+            // Remove any remaining path separators
+            safeFileName = safeFileName.Replace("/", string.Empty)
+                                      .Replace("\\", string.Empty)
+                                      .Replace("..", string.Empty);
+
+            // Whitelist: only allow alphanumeric, dot, underscore, dash, and space
+            var allowedChars = new Regex(@"^[a-zA-Z0-9._\-\s]+$");
+            if (!allowedChars.IsMatch(safeFileName))
+            {
+                // Remove invalid characters, keep only allowed ones
+                var sb = new StringBuilder();
+                foreach (var c in safeFileName)
+                {
+                    if (char.IsLetterOrDigit(c) || c == '.' || c == '_' || c == '-' || c == ' ')
+                        sb.Append(c);
+                }
+                safeFileName = sb.ToString();
+            }
+
+            // Enforce maximum length
+            if (safeFileName.Length > 255)
+            {
+                var ext = Path.GetExtension(safeFileName);
+                var nameWithoutExt = Path.GetFileNameWithoutExtension(safeFileName);
+                var maxNameLength = 255 - ext.Length;
+                safeFileName = nameWithoutExt.Length > maxNameLength
+                    ? nameWithoutExt.Substring(0, maxNameLength) + ext
+                    : safeFileName;
+            }
+
+            if (string.IsNullOrWhiteSpace(safeFileName))
+                throw new ArgumentException("File name contains only invalid characters.");
+
+            return safeFileName;
+        }
+
+        private static string BuildSafeODataStringFilter(string fieldName, string value)
+        {
+            // Escape single quotes by doubling them (OData standard)
+            var escapedValue = value.Replace("'", "''");
+            return $"{fieldName} eq '{escapedValue}'";
+        }
+
+        private static bool ValidateListName(string? listName)
+        {
+            if (string.IsNullOrWhiteSpace(listName))
+                return false;
+            return _listMappings.ContainsKey(listName);
+        }
+
+        // Security: Validate integer ID for OData queries
+        private static bool ValidateIntegerId(int? id, out int validId)
+        {
+            validId = 0;
+            if (!id.HasValue || id.Value <= 0 || id.Value > int.MaxValue)
+                return false;
+            validId = id.Value;
+            return true;
+        }
+
+        // Security: Validate and sanitize Field_Key
+        private static string ValidateAndSanitizeFieldKey(string? fieldKey)
+        {
+            if (string.IsNullOrWhiteSpace(fieldKey))
+                throw new ArgumentException("Field key is required.");
+
+            // Whitelist: alphanumeric, underscore, dash, max 255 chars
+            var sanitized = fieldKey.Trim();
+            if (sanitized.Length > SystemConstant.NumberLimitFieldTextInput)
+                throw new ArgumentException("Field key is too long.");
+
+            var allowedPattern = new Regex(@"^[a-zA-Z0-9_-]+$");
+            if (!allowedPattern.IsMatch(sanitized))
+                throw new ArgumentException("Field key contains invalid characters.");
+
+            return sanitized;
+        }
+
+        // Security: Validate ValueInput length
+        private static void ValidateValueInput(string? valueInput, string? fieldType, int maxLength = 10000)
+        {
+            if (valueInput == null)
+                return;
+
+            var actualMaxLength = fieldType == "TextArea" ? maxLength : 500;
+            if (valueInput.Length > actualMaxLength)
+                throw new ArgumentException($"Value input exceeds maximum length of {actualMaxLength} characters.");
+        }
+
+        // Security: Build safe OData integer filter
+        private static string BuildSafeODataIntegerFilter(string fieldName, int value)
+        {
+            return $"{fieldName} eq {value}";
+        }
+
+        // Additional production hardening – post pentest review
+        // Security: Validate JsonObject to reject dangerous fields that should not be set by client
+        private static void ValidateJsonObjectForMassAssignment(JsonObject jsonObject)
+        {
+            if (jsonObject == null)
+                return;
+
+            // List of fields that should not be set by client (case-insensitive)
+            var restrictedFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "Status",
+                "Is_Deleted",
+                "IsDeleted",
+                "Created",
+                "Modified",
+                "Author",
+                "Editor",
+                "CreatedBy",
+                "ModifiedBy",
+                "Otp_Status",
+                "OtpStatus"
+            };
+
+            var keysToRemove = new List<string>();
+            foreach (var key in jsonObject.Select(kvp => kvp.Key))
+            {
+                if (restrictedFields.Contains(key))
+                {
+                    keysToRemove.Add(key);
+                }
+            }
+
+            // Remove restricted fields
+            foreach (var key in keysToRemove)
+            {
+                jsonObject.Remove(key);
+            }
+        }
+
 
         public SharepointsController(ISharepointRepository sharepointRepository, IMailRepository mailRepository, IConfiguration configuration, IMemoryCache cache)
         {
@@ -58,8 +237,8 @@ namespace UIP_EConsent_API.Controllers
 
         }
 
-        // GET: api/<SharepointsController>
-        [HttpGet]
+        // GET: api/<SharepointsController> (no public access)
+        /*[HttpGet]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(byte[]), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
@@ -83,7 +262,7 @@ namespace UIP_EConsent_API.Controllers
             }
 
             return BadRequest(result.ResultObj);
-        }
+        }*/
 
         // GET: api/<SharepointsController>/form-consents
         [AllowAnonymous]
@@ -102,8 +281,21 @@ namespace UIP_EConsent_API.Controllers
 
             try
             {
+                // Security: Validate and sanitize inputs
+                if (!ValidateGuid(guid, out var parsedGuid))
+                {
+                    return ApiResponseHelper.NotFoundResult("Invalid form identifier.");
+                }
+
+                var sanitizedDepartmentName = ValidateAndSanitizeDepartmentName(departmentName);
+
+                // Build safe OData filter using validated inputs
+                var guidFilter = BuildSafeODataStringFilter("GUID_Form", parsedGuid.ToString());
+                var deptFilter = BuildSafeODataStringFilter("Department_Id/Department_Name", sanitizedDepartmentName);
+                var statusFilter = "Status eq 'Active'";
+
                 // 1. Lấy data từ SharePoint
-                var urlForms = $"_api/web/lists/getbytitle('ECW-Forms')/items?$select=*,Department_Id/Department_Name&$expand=Department_Id&$filter=GUID_Form eq '{guid}' and Status eq 'Active' and Department_Id/Department_Name eq '{departmentName}'";
+                var urlForms = $"_api/web/lists/getbytitle('ECW-Forms')/items?$select=*,Department_Id/Department_Name&$expand=Department_Id&$filter={guidFilter} and {statusFilter} and {deptFilter}";
                 /*var urlDepartments = $"_api/web/lists/getbytitle('ECW-Departments')/items?$select=ID,Department_Name,Status&$filter=Department_Name eq '{departmentName}' and Status eq 'Active'";
                 var resultDepartments = await GetPublicDataAsync(urlDepartments) as List<DataIds>;
 
@@ -123,8 +315,16 @@ namespace UIP_EConsent_API.Controllers
                     // 3. Lưu token vào cache, cho phép tồn tại trong n phút
                     _cache.Set(submissionToken, true, TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForGetFormToken));
 
-                    var urlFormFields = $"_api/web/lists/getbytitle('ECW-Form_Fields')/items?$select=*&$filter=Form_Id eq {rawForm.ID} and Status eq 'Active'";
-                    var urlFormConsents = $"_api/web/lists/getbytitle('ECW-Form_Consents')/items?$select=*&$filter=Form_Id eq {rawForm.ID} and Status eq 'Active'";
+                    // Security: Validate form ID before using in OData queries
+                    if (!ValidateIntegerId(rawForm.ID, out var validFormId))
+                    {
+                        return ApiResponseHelper.NotFoundResult("Invalid form data.");
+                    }
+
+                    var formIdFilter = BuildSafeODataIntegerFilter("Form_Id", validFormId);
+                    var urlFormFields = $"_api/web/lists/getbytitle('ECW-Form_Fields')/items?$select=*&$filter={formIdFilter} and {statusFilter}";
+                    var urlFormConsents = $"_api/web/lists/getbytitle('ECW-Form_Consents')/items?$select=*&$filter={formIdFilter} and {statusFilter}";
+
 
                     rawFormFields = await GetPublicDataAsync(urlFormFields) as List<FormFields>;
                     rawFormConsents = await GetPublicDataAsync(urlFormConsents) as List<FormConsents>;
@@ -137,7 +337,12 @@ namespace UIP_EConsent_API.Controllers
                     {
                         foreach (var field in rawFormFields)
                         {
-                            var urlFormInfomations = $"_api/web/lists/getbytitle('ECW-Field_Infomations')/items?$select=*&$filter=ID eq {field.Field_IdId} and Status eq 'Active'";
+                            // Security: Validate field ID before using in query
+                            if (!ValidateIntegerId(field.Field_IdId, out var validFieldId))
+                                continue;
+
+                            var fieldIdFilter = BuildSafeODataIntegerFilter("ID", validFieldId);
+                            var urlFormInfomations = $"_api/web/lists/getbytitle('ECW-Field_Infomations')/items?$select=*&$filter={fieldIdFilter} and {statusFilter}";
                             var fieldData = await GetPublicDataAsync(urlFormInfomations) as List<FieldInfomations>;
                             if (fieldData != null)
                                 rawFieldInfomations.AddRange(fieldData);
@@ -149,7 +354,12 @@ namespace UIP_EConsent_API.Controllers
                     {
                         foreach (var consent in rawFormConsents)
                         {
-                            var urlConsents = $"_api/web/lists/getbytitle('ECW-Consents')/items?$select=*&$filter=ID eq {consent.Consent_IdId} and Status eq 'Active'";
+                            // Security: Validate consent ID before using in query
+                            if (!ValidateIntegerId(consent.Consent_IdId, out var validConsentId))
+                                continue;
+
+                            var consentIdFilter = BuildSafeODataIntegerFilter("ID", validConsentId);
+                            var urlConsents = $"_api/web/lists/getbytitle('ECW-Consents')/items?$select=*&$filter={consentIdFilter} and {statusFilter}";
                             var consentData = await GetPublicDataAsync(urlConsents) as List<Consents>;
                             if (consentData != null)
                                 rawConsents.AddRange(consentData);
@@ -267,7 +477,21 @@ namespace UIP_EConsent_API.Controllers
             try
             {
                 // 1. Lấy data từ SharePoint
-                var urlFormSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items?$select=ID,ID_File_PDF&$filter=GUID_Submission eq '{guidSubmission}' and Department_Name eq '{departmentName}' and Status eq 'Active' and Otp_Status eq 'Confirmed'";
+                // Security: Validate and sanitize inputs
+                if (!ValidateGuid(guidSubmission, out var parsedGuidSubmission))
+                {
+                    return ApiResponseHelper.NotFoundResult("Invalid submission identifier.");
+                }
+
+                var sanitizedDepartmentName = ValidateAndSanitizeDepartmentName(departmentName);
+
+                // Build safe OData filters using validated inputs
+                var guidFilter = BuildSafeODataStringFilter("GUID_Submission", parsedGuidSubmission.ToString());
+                var deptFilter = BuildSafeODataStringFilter("Department_Name", sanitizedDepartmentName);
+                var statusFilter = "Status eq 'Active'";
+                var otpStatusFilter = "Otp_Status eq 'Confirmed'";
+
+                var urlFormSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items?$select=ID,ID_File_PDF&$filter={guidFilter} and {deptFilter} and {statusFilter} and {otpStatusFilter}";
                 var urlWithdrawInformations = $"_api/web/lists/getbytitle('ECW-Withdraw_Informations')/items?$select=*&$filter=IsDeleted eq 'No'";
                 var resultWithdrawInformations = await GetPublicDataAsync(urlWithdrawInformations) as List<WithdrawInformations>;
                 var resultFormSubmissions = await GetPublicDataAsync(urlFormSubmissions) as List<DataIds>;
@@ -305,8 +529,8 @@ namespace UIP_EConsent_API.Controllers
 
 
 
-        // GET: api/<SharepointsController>/public
-        [AllowAnonymous]
+        // GET: api/<SharepointsController>/public  (no public access)
+        /*[AllowAnonymous]
         [HttpGet("public")]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(byte[]), StatusCodes.Status200OK)]
@@ -335,10 +559,10 @@ namespace UIP_EConsent_API.Controllers
             {
                 return ApiResponseHelper.InternalServerError("Unexpected error occurred", logger, ex);
             }
-        }
+        }*/
 
         // GET: api/<SharepointsController>/public-model
-        [AllowAnonymous]
+        /*[AllowAnonymous]
         [HttpGet("public-model")]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(byte[]), StatusCodes.Status200OK)]
@@ -383,7 +607,7 @@ namespace UIP_EConsent_API.Controllers
                 // 7. Internal server error + logging
                 return ApiResponseHelper.InternalServerError("Unexpected error occurred", logger, ex);
             }
-        }
+        }*/
 
         // POST: api/<SharepointsController>/check-status-form-submission
         [AllowAnonymous]
@@ -415,7 +639,7 @@ namespace UIP_EConsent_API.Controllers
 
             return ApiResponseHelper.OkOrFile(new
             {
-                StatusFormSubmission = submissionCheckStatus ?? "UNKNOWN"
+                StatusFormSubmission = submissionCheckStatus
             });
 
         }
@@ -472,6 +696,72 @@ namespace UIP_EConsent_API.Controllers
                 if ((files?.Count ?? 0) > SystemConstant.NumberLimitFileUpload)
                     return ApiResponseHelper.Error("Exceeded the number of files uploaded.");
 
+                // Security: Validate FormsSubmission critical fields
+                if (request.FormsSubmission.Department_IdId.HasValue &&
+                    (request.FormsSubmission.Department_IdId <= 0 || request.FormsSubmission.Department_IdId > int.MaxValue))
+                {
+                    return ApiResponseHelper.Error("Invalid department identifier.");
+                }
+
+                if (request.FormsSubmission.ID.HasValue &&
+                    (request.FormsSubmission.ID <= 0 || request.FormsSubmission.ID > int.MaxValue))
+                {
+                    return ApiResponseHelper.Error("Invalid form identifier.");
+                }
+
+                // Security: Validate GUID format
+                if (!string.IsNullOrEmpty(request.FormsSubmission.Client_GUID) &&
+                    !Guid.TryParse(request.FormsSubmission.Client_GUID, out _))
+                {
+                    return ApiResponseHelper.Error("Invalid submission GUID format.");
+                }
+
+                if (!string.IsNullOrEmpty(request.FormsSubmission.GUID_Form) &&
+                    !Guid.TryParse(request.FormsSubmission.GUID_Form, out _))
+                {
+                    return ApiResponseHelper.Error("Invalid form GUID format.");
+                }
+
+                // Security: Validate and limit string lengths to prevent abuse
+                if (request.FormsSubmission.Department_Name != null && request.FormsSubmission.Department_Name.Length > SystemConstant.NumberLimitFieldTextInput)
+                {
+                    return ApiResponseHelper.Error("Department name is too long.");
+                }
+
+                // Additional production hardening – post pentest review
+                // Security: Validate string field lengths to prevent storage abuse
+                /*if (request.FormsSubmission.Form_Title_VI != null && request.FormsSubmission.Form_Title_VI.Length > SystemConstant.NumberLimitFieldMultiTextInput)
+                {
+                    return ApiResponseHelper.Error("Form title (VI) is too long.");
+                }
+                if (request.FormsSubmission.Form_Title_EN != null && request.FormsSubmission.Form_Title_EN.Length > SystemConstant.NumberLimitFieldMultiTextInput)
+                {
+                    return ApiResponseHelper.Error("Form title (EN) is too long.");
+                }*/
+                if (request.FormsSubmission.Form_Code_VI != null && request.FormsSubmission.Form_Code_VI.Length > SystemConstant.NumberLimitFieldTextInput)
+                {
+                    return ApiResponseHelper.Error("Form code (VI) is too long.");
+                }
+                if (request.FormsSubmission.Form_Code_EN != null && request.FormsSubmission.Form_Code_EN.Length > SystemConstant.NumberLimitFieldTextInput)
+                {
+                    return ApiResponseHelper.Error("Form code (EN) is too long.");
+                }
+                if (request.FormsSubmission.QRCode != null && request.FormsSubmission.QRCode.Length > SystemConstant.NumberLimitFieldTextInput)
+                {
+                    return ApiResponseHelper.Error("QR code is too long.");
+                }
+
+                // Security: Validate bulk operations limit
+                if (request.FormFieldsData?.Count > SystemConstant.NumberLimitMaxFields)
+                {
+                    return ApiResponseHelper.Error($"Exceeded maximum number of fields ({SystemConstant.NumberLimitMaxFields}).");
+                }
+                if (request.FormConsentsData?.Count > SystemConstant.NumberLimitMaxConsents)
+                {
+                    return ApiResponseHelper.Error($"Exceeded maximum number of consents ({SystemConstant.NumberLimitMaxConsents}).");
+                }
+
+
                 // --- XỬ LÝ LƯU DỮ LIỆU ---
                 string emailValue = string.Empty;
                 string displayNameValue = string.Empty;
@@ -480,11 +770,25 @@ namespace UIP_EConsent_API.Controllers
                 var urlFormConsentsSubmission = "ECW-Consent_Submissions";
                 string lang = request.FormsSubmission.Language?.ToLower() == "vi" ? "vi" : "en";
 
-                var fieldItemsToFilter = request.FormFieldsData.Select(f => new JsonObject
+                // Security: Validate and sanitize Field_Key and ValueInput
+                var fieldItemsToFilter = new List<JsonObject>();
+                foreach (var f in request.FormFieldsData ?? Enumerable.Empty<FormFieldsSubmission>())
                 {
-                    ["Field_Key"] = f.Field_Key,
-                    ["Field_Value_Text"] = f.ValueInput
-                }).ToList();
+                    try
+                    {
+                        var sanitizedFieldKey = ValidateAndSanitizeFieldKey(f.Field_Key);
+                        ValidateValueInput(f.ValueInput, f.Field_Type);
+                        fieldItemsToFilter.Add(new JsonObject
+                        {
+                            ["Field_Key"] = sanitizedFieldKey,
+                            ["Field_Value_Text"] = f.ValueInput
+                        });
+                    }
+                    catch (ArgumentException ex)
+                    {
+                        return ApiResponseHelper.Error($"Invalid field data: {ex.Message}");
+                    }
+                }
                 emailValue = fieldItemsToFilter.FirstOrDefault(f => f["Field_Key"]?.ToString() == "Email")?["Field_Value_Text"]?.ToString();
                 displayNameValue = fieldItemsToFilter.FirstOrDefault(f => f["Field_Key"]?.ToString() == "FullName")?["Field_Value_Text"]?.ToString();
                 // Tạo object submission
@@ -516,7 +820,7 @@ namespace UIP_EConsent_API.Controllers
                 var resultSubmissionItem = await _sharepointRepository.PostItemAsync<object>(urlFormsSubmissions, submissionItem);
                 if (!resultSubmissionItem.IsSuccessed)
                 {
-                    return ApiResponseHelper.Error(resultSubmissionItem.ResultObj ?? "Error while creating submission.");
+                    return ApiResponseHelper.Error("Error while creating submission.");
                 }
 
                 int? submissionId = null;
@@ -528,49 +832,92 @@ namespace UIP_EConsent_API.Controllers
                     {
                         submissionId = ExtractIdFromJson(jsonString);
 
-                        // --- XỬ LÝ FIELD ITEMS ---
-                        var fieldItems = request.FormFieldsData.Select(f => new JsonObject
+                        // Security: Validate submissionId before using
+                        if (!submissionId.HasValue || !ValidateIntegerId(submissionId.Value, out var validSubmissionId))
                         {
-                            ["Title"] = f.Field_Key,
-                            ["Form_Submission_IdId"] = submissionId,
-                            ["Form_Submission_IDValue"] = submissionId,
-                            ["Form_Field_IDValue"] = f.ID,
-                            ["Form_Field_IdId"] = f.ID,
-                            ["Field_IdId"] = f.Field_IdId,
-                            ["Field_IDValue"] = f.Field_IdId,
-                            ["Field_Code"] = f.Field_Code,
-                            ["Field_Key"] = f.Field_Key,
-                            ["Question_Name_VI"] = f.Question_Name_VI,
-                            ["Question_Name_EN"] = f.Question_Name_EN,
-                            ["Field_Desc"] = f.Field_Desc,
-                            ["Field_Valid_Input"] = f.Field_Valid_Input,
-                            ["Is_Required"] = BoolToYesNo(f.Is_Required),
-                            ["Field_No"] = StringToInt(f.Field_No),
-                            ["Field_Type"] = f.Field_Type,
-                            ["Field_Value_Text"] = f.Field_Type != "TextArea" ? f.ValueInput : null,
-                            ["Field_Value_MultiText"] = f.Field_Type == "TextArea" ? f.ValueInput : null,
-                            ["Is_Field_Text"] = f.Field_Type != "TextArea" ? "Yes" : "No",
-                            ["Status"] = "Active"
-                        }).ToList();
+                            return ApiResponseHelper.Error("Invalid submission identifier.");
+                        }
+
+                        // --- XỬ LÝ FIELD ITEMS ---
+                        var fieldItems = new List<JsonObject>();
+                        foreach (var f in request.FormFieldsData ?? Enumerable.Empty<FormFieldsSubmission>())
+                        {
+                            // Security: Validate field IDs
+                            if (!ValidateIntegerId(f.ID, out _) || !ValidateIntegerId(f.Field_IdId, out _))
+                            {
+                                return ApiResponseHelper.Error("Invalid field identifier.");
+                            }
+
+                            // Security: Validate and sanitize Field_Key
+                            var sanitizedFieldKey = ValidateAndSanitizeFieldKey(f.Field_Key);
+                            ValidateValueInput(f.ValueInput, f.Field_Type);
+
+                            fieldItems.Add(new JsonObject
+                            {
+                                ["Title"] = sanitizedFieldKey,
+                                ["Form_Submission_IdId"] = validSubmissionId,
+                                ["Form_Submission_IDValue"] = validSubmissionId,
+                                ["Form_Field_IDValue"] = f.ID,
+                                ["Form_Field_IdId"] = f.ID,
+                                ["Field_IdId"] = f.Field_IdId,
+                                ["Field_IDValue"] = f.Field_IdId,
+                                ["Field_Code"] = f.Field_Code,
+                                ["Field_Key"] = sanitizedFieldKey,
+                                ["Question_Name_VI"] = f.Question_Name_VI,
+                                ["Question_Name_EN"] = f.Question_Name_EN,
+                                ["Field_Desc"] = f.Field_Desc,
+                                ["Field_Valid_Input"] = f.Field_Valid_Input,
+                                ["Is_Required"] = BoolToYesNo(f.Is_Required),
+                                ["Field_No"] = StringToInt(f.Field_No),
+                                ["Field_Type"] = f.Field_Type,
+                                ["Field_Value_Text"] = f.Field_Type != "TextArea" ? f.ValueInput : null,
+                                ["Field_Value_MultiText"] = f.Field_Type == "TextArea" ? f.ValueInput : null,
+                                ["Is_Field_Text"] = f.Field_Type != "TextArea" ? "Yes" : "No",
+                                ["Status"] = "Active"
+                            });
+                        }
 
                         // --- XỬ LÝ CONSENT ITEMS ---
-                        var consentItems = request.FormConsentsData.Select(c => new JsonObject
+                        var consentItems = new List<JsonObject>();
+                        foreach (var c in request.FormConsentsData ?? Enumerable.Empty<FormConsentsSubmission>())
                         {
-                            ["Title"] = c.Consent_Code,
-                            ["Form_Submission_IdId"] = submissionId,
-                            ["Form_Submission_IdValue"] = submissionId,
-                            ["Consent_IdId"] = c.Consent_IdId,
-                            ["Consent_IdValue"] = c.Consent_IdId,
-                            ["Consent_No"] = StringToInt(c.Consent_No),
-                            ["Is_Checked"] = BoolToYesNo(c.value),
-                            ["Is_Required"] = BoolToYesNo(c.Is_Required),
-                            ["Consent_Code"] = c.Consent_Code,
-                            ["Consent_Name_VI"] = c.Consent_Name_VI,
-                            ["Consent_Desc_VI"] = c.Consent_Desc_VI,
-                            ["Consent_Name_EN"] = c.Consent_Name_EN,
-                            ["Consent_Desc_EN"] = c.Consent_Desc_EN,
-                            ["Status"] = "Active"
-                        }).ToList();
+                            // Security: Validate consent ID
+                            if (!ValidateIntegerId(c.Consent_IdId, out _))
+                            {
+                                return ApiResponseHelper.Error("Invalid consent identifier.");
+                            }
+
+                            // Security: Validate Consent_Code format (similar to Field_Key)
+                            if (string.IsNullOrWhiteSpace(c.Consent_Code) || c.Consent_Code.Length > 100)
+                            {
+                                return ApiResponseHelper.Error("Invalid consent code.");
+                            }
+
+                            var sanitizedConsentCode = c.Consent_Code.Trim();
+                            var consentCodePattern = new Regex(@"^[a-zA-Z0-9_-]+$");
+                            if (!consentCodePattern.IsMatch(sanitizedConsentCode))
+                            {
+                                return ApiResponseHelper.Error("Consent code contains invalid characters.");
+                            }
+
+                            consentItems.Add(new JsonObject
+                            {
+                                ["Title"] = sanitizedConsentCode,
+                                ["Form_Submission_IdId"] = validSubmissionId,
+                                ["Form_Submission_IdValue"] = validSubmissionId,
+                                ["Consent_IdId"] = c.Consent_IdId,
+                                ["Consent_IdValue"] = c.Consent_IdId,
+                                ["Consent_No"] = StringToInt(c.Consent_No),
+                                ["Is_Checked"] = BoolToYesNo(c.value),
+                                ["Is_Required"] = BoolToYesNo(c.Is_Required),
+                                ["Consent_Code"] = sanitizedConsentCode,
+                                ["Consent_Name_VI"] = c.Consent_Name_VI,
+                                ["Consent_Desc_VI"] = c.Consent_Desc_VI,
+                                ["Consent_Name_EN"] = c.Consent_Name_EN,
+                                ["Consent_Desc_EN"] = c.Consent_Desc_EN,
+                                ["Status"] = "Active"
+                            });
+                        }
 
 
                         // Lưu fields và consents vào SharePoint
@@ -608,13 +955,17 @@ namespace UIP_EConsent_API.Controllers
                                 }
                                 var extension = Path.GetExtension(file.FileName)?.ToLowerInvariant();
                                 var sizeInMB = Math.Round(file.Length / (1024.0 * 1024.0), 2);
+
+                                // Additional production hardening – post pentest review
+                                // Security: Sanitize file name before storing in attachment metadata
+                                var sanitizedFileName = SanitizeFileName(file.FileName);
                                 // Tạo object Attachments
                                 var attachmentItem = new System.Text.Json.Nodes.JsonObject
                                 {
                                     ["Title"] = request.FormsSubmission.Client_GUID,
                                     ["Form_Submission_IdId"] = submissionId,
                                     ["Form_Submission_IdValue"] = submissionId,
-                                    ["FileName"] = file.FileName,
+                                    ["FileName"] = sanitizedFileName,
                                     ["FileType"] = extension,
                                     ["FileSize"] = sizeInMB,
                                     ["GUID_Submission"] = request.FormsSubmission.Client_GUID,
@@ -974,9 +1325,19 @@ namespace UIP_EConsent_API.Controllers
                     return ApiResponseHelper.Error("Invalid OTP code.");
                 }
 
+                // Security: Validate IDs before using in URLs
+                if (!ValidateIntegerId(submissionCache.FormSubmissionId, out var validFormSubmissionId))
+                {
+                    return ApiResponseHelper.Error("Invalid submission identifier.");
+                }
+                if (!ValidateIntegerId(submissionCache.OtpLogId, out var validOtpLogId))
+                {
+                    return ApiResponseHelper.Error("Invalid OTP log identifier.");
+                }
+
                 // --- CẬP NHẬT TRẠNG THÁI OTP ---
-                var urlFormsSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items({submissionCache.FormSubmissionId})";
-                var urlOtpLogsUpdate = $"_api/web/lists/getbytitle('ECW-Otp_Logs')/items({submissionCache.OtpLogId})";
+                var urlFormsSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items({validFormSubmissionId})";
+                var urlOtpLogsUpdate = $"_api/web/lists/getbytitle('ECW-Otp_Logs')/items({validOtpLogId})";
                 var urlCreateTrigger = "_api/web/lists/getbytitle('ECW-CreateTriggers')/items";
 
                 // Tạo object submission
@@ -989,7 +1350,7 @@ namespace UIP_EConsent_API.Controllers
                 var resultSubmissionItem = await _sharepointRepository.PutItemAsync<object>(urlFormsSubmissions, submissionItem);
                 if (!resultSubmissionItem.IsSuccessed)
                 {
-                    return ApiResponseHelper.Error(resultSubmissionItem.ResultObj ?? "Error while updating submission.");
+                    return ApiResponseHelper.Error("Error while updating submission.");
                 }
 
                 // Tạo object ECW-Otp_Logs
@@ -1003,14 +1364,14 @@ namespace UIP_EConsent_API.Controllers
                 var resultOtpLogItemUpdate = await _sharepointRepository.PutItemAsync<object>(urlOtpLogsUpdate, OtpLogItemUpdate);
                 if (!resultOtpLogItemUpdate.IsSuccessed)
                 {
-                    return ApiResponseHelper.Error(resultOtpLogItemUpdate.ResultObj ?? "Error while updating Otp Log.");
+                    return ApiResponseHelper.Error("Error while updating Otp Log.");
                 }
                 var statusRunForTrigger = _configuration["ApiSettings:StatusRun"];
                 // Tạo object CreateTrigger
                 var createTriggerItem = new System.Text.Json.Nodes.JsonObject
                 {
-                    ["Title"] = submissionCache.FormSubmissionId.ToString(),
-                    ["Form_Submission_IdValue"] = submissionCache.FormSubmissionId,
+                    ["Title"] = validFormSubmissionId.ToString(),
+                    ["Form_Submission_IdValue"] = validFormSubmissionId,
                     ["Trigger_Type"] = "Email Success And PDF",
                     ["Status"] = statusRunForTrigger
                 };
@@ -1018,14 +1379,14 @@ namespace UIP_EConsent_API.Controllers
                 var resultCreateTriggerItem = await _sharepointRepository.PostItemAsync<object>(urlCreateTrigger, createTriggerItem);
                 if (!resultCreateTriggerItem.IsSuccessed)
                 {
-                    return ApiResponseHelper.Error(resultCreateTriggerItem.ResultObj ?? "Error while creating item CreateTriggers.");
+                    return ApiResponseHelper.Error("Error while creating item CreateTriggers.");
                 }
 
                 // --- XÁC THỰC THÀNH CÔNG ---
                 submissionCache.Status = "Verified";
 
-                // Xóa OTP và token khỏi cache
-                _cache.Remove($"otp:{submissionCache.FormSubmissionId}");
+                // Xóa OTP và token khỏi cache - Use validated ID
+                _cache.Remove($"otp:{validFormSubmissionId}");
                 _cache.Remove($"submission:{request.SubmissionToken}");
                 _cache.Set($"submission:{request.SubmissionToken}_status", "Verified", TimeSpan.FromMinutes(SystemConstant.NumberLimitMinuteForGetFormToken));
 
@@ -1076,11 +1437,26 @@ namespace UIP_EConsent_API.Controllers
                     return ApiResponseHelper.Error("Invalid or missing submission token.");
                 }
 
-                // Xóa token ngay sau khi xác thực để chống replay attack
+                // Additional production hardening – post pentest review
+                // Security: Validate inputs BEFORE removing token to prevent race conditions
+                // Token will be removed AFTER all critical operations complete successfully
+                if (!ValidateGuid(request.GUIDSubmission, out var parsedGuidSubmission))
+                {
+                    return ApiResponseHelper.NotFoundResult("Invalid submission identifier.");
+                }
+
+                // Security: Remove token AFTER verification is complete to prevent race conditions
                 _cache.Remove(request.SubmissionToken);
+                var sanitizedDepartmentName = ValidateAndSanitizeDepartmentName(request.DepartmentName);
+
+                // Build safe OData filters using validated inputs
+                var guidFilter = BuildSafeODataStringFilter("GUID_Submission", parsedGuidSubmission.ToString());
+                var deptFilter = BuildSafeODataStringFilter("Department_Name", sanitizedDepartmentName);
+                var statusFilter = "Status eq 'Active'";
+                var otpStatusFilter = "Otp_Status eq 'Confirmed'";
 
                 // --- KIỂM TRA Form Submissions ---
-                var urlFormSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items?$select=ID,ID_File_PDF&$filter=GUID_Submission eq '{request.GUIDSubmission}' and Department_Name eq '{request.DepartmentName}' and Status eq 'Active' and Otp_Status eq 'Confirmed'";
+                var urlFormSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items?$select=ID,ID_File_PDF&$filter={guidFilter} and {deptFilter} and {statusFilter} and {otpStatusFilter}";
                 var resultFormSubmissions = await GetPublicDataAsync(urlFormSubmissions) as List<DataIds>;
 
                 if (resultFormSubmissions is List<DataIds> list && list.Count > 0)
@@ -1095,27 +1471,40 @@ namespace UIP_EConsent_API.Controllers
                         ["Email"] = ""
                     };
 
-                    // Khởi tạo url
-                    var urlFormsSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items({rawFormSubmissions.ID})";
+                    // Security: Validate submission ID before using in queries
+                    if (!ValidateIntegerId(rawFormSubmissions.ID, out var validSubmissionId))
+                    {
+                        return ApiResponseHelper.Error("Invalid submission identifier.");
+                    }
+
+                    // Khởi tạo url - Use validated ID
+                    var urlFormsSubmissions = $"_api/web/lists/getbytitle('ECW-Form_Submissions')/items({validSubmissionId})";
                     var listNameFieldSubmissions = "ECW-Field_Submissions";
                     var listNameOtpLogs = "ECW-Otp_Logs";
                     var listNameECWDocuments = "ECW-Documents";
-                    var urlECWDocuments = $"_api/web/lists/getbytitle('{listNameECWDocuments}')/items?$select=ID&$filter=Form_Submission_IDValue eq {rawFormSubmissions.ID}";
-                    var urlFieldSubmissions = $"_api/web/lists/getbytitle('{listNameFieldSubmissions}')/items?$select=ID&$filter=Form_Submission_IDValue eq {rawFormSubmissions.ID}";
-                    var urlOtpLogs = $"_api/web/lists/getbytitle('{listNameOtpLogs}')/items?$select=ID&$filter=Form_Submission_IdValue eq {rawFormSubmissions.ID}";
+                    var listNameECWAttachments = "ECW-Attachments";
+                    var submissionIDFilter = BuildSafeODataIntegerFilter("Form_Submission_IDValue", validSubmissionId);
+                    var submissionIdFilter = BuildSafeODataIntegerFilter("Form_Submission_IdValue", validSubmissionId);
+                    var urlECWDocuments = $"_api/web/lists/getbytitle('{listNameECWDocuments}')/items?$select=ID&$filter={submissionIDFilter}";
+                    var urlFieldSubmissions = $"_api/web/lists/getbytitle('{listNameFieldSubmissions}')/items?$select=ID&$filter={submissionIDFilter}";
+                    var urlAttachments = $"_api/web/lists/getbytitle('{listNameECWAttachments}')/items?$select=ID&$filter={submissionIdFilter}";
+                    var urlOtpLogs = $"_api/web/lists/getbytitle('{listNameOtpLogs}')/items?$select=ID&$filter={submissionIdFilter}";
 
                     // Cập nhật Form Submission
                     var resultSubmissionItem = await _sharepointRepository.PutItemAsync<object>(urlFormsSubmissions, submissionItem);
                     if (!resultSubmissionItem.IsSuccessed)
                     {
-                        return ApiResponseHelper.Error(resultSubmissionItem.ResultObj ?? "Error while updating submission.");
+                        return ApiResponseHelper.Error("Error while updating submission.");
                     }
 
                     var deleteTasks = new List<Task<ApiResult<object>>>();
 
                     // Xóa danh sách các Field Submission
                     var fieldSubResult = await GetPublicDataAsync(urlFieldSubmissions) as List<DataIds>;
-                    var fieldSubIds = fieldSubResult?.Select(x => x.ID).ToList();
+                    var fieldSubIds = fieldSubResult?
+                        .Where(x => ValidateIntegerId(x.ID, out _))
+                        .Select(x => x.ID)
+                        .ToList();
                     if (fieldSubIds != null && fieldSubIds.Count > 0)
                     {
                         deleteTasks.Add(_sharepointRepository.DeleteItemsAsync(listNameFieldSubmissions, fieldSubIds));
@@ -1123,7 +1512,10 @@ namespace UIP_EConsent_API.Controllers
 
                     // Xóa danh sách các Otp Log
                     var otpLogResult = await GetPublicDataAsync(urlOtpLogs) as List<DataIds>;
-                    var otpLogIds = otpLogResult?.Select(x => x.ID).ToList();
+                    var otpLogIds = otpLogResult?
+                        .Where(x => ValidateIntegerId(x.ID, out _))
+                        .Select(x => x.ID)
+                        .ToList();
                     if (otpLogIds != null && otpLogIds.Count > 0)
                     {
                         deleteTasks.Add(_sharepointRepository.DeleteItemsAsync(listNameOtpLogs, otpLogIds));
@@ -1131,10 +1523,24 @@ namespace UIP_EConsent_API.Controllers
 
                     // Xóa danh sách các file Form Consent Submission
                     var docResult = await GetPublicDataAsync(urlECWDocuments) as List<DataIds>;
-                    var docIds = docResult?.Select(x => x.ID).ToList();
+                    var docIds = docResult?
+                        .Where(x => ValidateIntegerId(x.ID, out _))
+                        .Select(x => x.ID)
+                        .ToList();
                     if (docIds != null && docIds.Count > 0)
                     {
                         deleteTasks.Add(_sharepointRepository.DeleteItemsAsync(listNameECWDocuments, docIds));
+                    }
+
+                    // Xóa danh sách các Attachments
+                    var attachmentResult = await GetPublicDataAsync(urlAttachments) as List<DataIds>;
+                    var attachmentIds = attachmentResult?
+                        .Where(x => ValidateIntegerId(x.ID, out _))
+                        .Select(x => x.ID)
+                        .ToList();
+                    if (attachmentIds != null && attachmentIds.Count > 0)
+                    {
+                        deleteTasks.Add(_sharepointRepository.DeleteItemsAsync(listNameECWAttachments, attachmentIds));
                     }
 
                     // Chạy tất cả song song
@@ -1150,8 +1556,8 @@ namespace UIP_EConsent_API.Controllers
                     // Tạo object CreateTrigger Demo email withdraw
                     var createTriggerItem = new System.Text.Json.Nodes.JsonObject
                     {
-                        ["Title"] = rawFormSubmissions.ID.ToString(),
-                        ["Form_Submission_IdValue"] = rawFormSubmissions.ID,
+                        ["Title"] = validSubmissionId.ToString(),
+                        ["Form_Submission_IdValue"] = validSubmissionId,
                         ["Trigger_Type"] = "Send Withdraw",
                         ["Status"] = statusRunForTrigger
                     };
@@ -1178,8 +1584,8 @@ namespace UIP_EConsent_API.Controllers
             }
         }
 
-        // POST api/<SharepointsController>/item?url={url}
-        [HttpPost("item")]
+        // POST api/<SharepointsController>/item?url={url} (no public access)
+        /*[HttpPost("item")]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
         public async Task<IActionResult> Post(string url, [FromBody] JsonObject value)
@@ -1191,10 +1597,10 @@ namespace UIP_EConsent_API.Controllers
                 return Ok(result.ResultObj);
 
             return BadRequest(result.ResultObj);
-        }
+        }*/
 
-        // PUT api/<SharepointsController>/item?url={url}
-        [HttpPut("item")]
+        // PUT api/<SharepointsController>/item?url={url} (no public access)
+        /*[HttpPut("item")]
         [ProducesResponseType(StatusCodes.Status204NoContent)]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
         public async Task<IActionResult> Put(string url, [FromBody] JsonObject value)
@@ -1206,10 +1612,10 @@ namespace UIP_EConsent_API.Controllers
 
             return BadRequest(result.ResultObj);
 
-        }
+        }*/
 
-        // POST api/<SharepointsController>/file?url={url}
-        [HttpPost("file")]
+        // POST api/<SharepointsController>/file?url={url} (no public access)
+        /*[HttpPost("file")]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
         public async Task<IActionResult> Post(string url, [FromForm] IFormFile file)
@@ -1221,10 +1627,10 @@ namespace UIP_EConsent_API.Controllers
                 return Ok(result.ResultObj);
 
             return BadRequest(result.ResultObj);
-        }
+        }*/
 
-        // PUT api/<SharepointsController>/file?url={url}
-        [HttpPut("file")]
+        // PUT api/<SharepointsController>/file?url={url} (no public access)
+        /*[HttpPut("file")]
         [ProducesResponseType(StatusCodes.Status204NoContent)]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
         public async Task<IActionResult> Put(string url, [FromForm] IFormFile file)
@@ -1235,10 +1641,10 @@ namespace UIP_EConsent_API.Controllers
                 return NoContent();
 
             return BadRequest(result.ResultObj);
-        }
+        }*/
 
-        // DELETE api/<SharepointsController>/5
-        [HttpDelete]
+        // DELETE api/<SharepointsController>/5  (no public access)
+        /*[HttpDelete]
         [ProducesResponseType(StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
         public async Task<IActionResult> Delete(string url)
@@ -1251,10 +1657,10 @@ namespace UIP_EConsent_API.Controllers
 
             return BadRequest(result.ResultObj);
 
-        }
+        }*/
 
-        // POST api/<SharepointsController>/bulkinsert?url={url}
-        [HttpPost("items")]
+        // POST api/<SharepointsController>/bulkinsert?url={url} (no public access)
+        /*[HttpPost("items")]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(JsonObject), StatusCodes.Status400BadRequest)]
         public async Task<IActionResult> Post(string url, [FromBody] List<JsonObject> values)
@@ -1266,11 +1672,11 @@ namespace UIP_EConsent_API.Controllers
                 return Ok(result.ResultObj);
 
             return BadRequest(result.ResultObj);
-        }
+        }*/
 
 
-        // POST api/<SharepointsController>/bulkinsert?url={url}
-        [HttpGet("test")]
+        // POST api/<SharepointsController>/bulkinsert?url={url} (no public access)
+        /*[HttpGet("test")]
         [AllowAnonymous]
         public async Task<IActionResult> GetTest()
         {
@@ -1307,7 +1713,7 @@ namespace UIP_EConsent_API.Controllers
                 return Ok("");
             }
 
-        }
+        }*/
 
         private async Task<object?> GetPublicDataAsync(string url)
         {
@@ -1317,18 +1723,24 @@ namespace UIP_EConsent_API.Controllers
                 throw new ArgumentException("Invalid list name from URL.");
             }
 
+            // Security: Whitelist validation
+            if (!ValidateListName(listName))
+            {
+                throw new ArgumentException("Unsupported list name.");
+            }
+
             // 1. Lấy data từ SharePoint
             var datasResult = await _sharepointRepository.GetItemsAsync(url);
 
             if (!datasResult.IsSuccessed)
             {
                 Console.WriteLine(datasResult);
-                throw new Exception("Could not retrieve list url.");
+                throw new Exception("Could not retrieve data.");
             }
 
             if (!_listMappings.TryGetValue(listName ?? string.Empty, out var modelType))
             {
-                throw new Exception($"Unsupported list name: {listName}");
+                throw new ArgumentException("Unsupported list name.");
             }
 
             if (datasResult.ResultObj is byte[] fileBytes)

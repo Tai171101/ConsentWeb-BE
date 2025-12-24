@@ -12,7 +12,8 @@ using UIP_EConsent_API.Repositories.Mails;
 
 namespace UIP_EConsent_API.Controllers
 {
-    [Route("api/v1/[controller]")]
+    // Controller disabled
+    /*[Route("api/v1/[controller]")]
     [ApiController]
     [Authorize]
     public class UsersController : ControllerBase
@@ -368,5 +369,5 @@ namespace UIP_EConsent_API.Controllers
             return new string(chars);
         }
 
-    }
+    }*/
 }

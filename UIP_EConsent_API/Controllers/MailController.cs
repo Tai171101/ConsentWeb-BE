@@ -9,7 +9,8 @@ using UIP_EConsent_API.ViewModels.System.User;
 
 namespace UIP_EConsent_API.Controllers
 {
-    [Route("api/v1/[controller]")]
+    // Controller disabled
+    /*[Route("api/v1/[controller]")]
     [ApiController]
     [Authorize]
     public class MailController : ControllerBase
@@ -27,5 +28,5 @@ namespace UIP_EConsent_API.Controllers
             var result = await _mailRepository.SendEmailAsync(model.Receivers, model.Title, model.Content);
             return Ok(result);
         }
-    }
+    }*/
 }

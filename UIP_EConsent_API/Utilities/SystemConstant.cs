@@ -17,6 +17,10 @@ namespace UIP_EConsent_API.Utilities
         public const int NumberLimitMaxUploadFileRetries = 3;
         public const int NumberLimitBaseDelayMsFile = 1000;
         public const int NumberLimitFileUpload = 1;
+        public const int NumberLimitFieldTextInput = 255;
+        public const int NumberLimitFieldMultiTextInput = 500;
+        public const int NumberLimitMaxFields = 500;
+        public const int NumberLimitMaxConsents = 500;
 
         // Cấu hình upload file
         public static readonly string[] AllowedExtensions =
