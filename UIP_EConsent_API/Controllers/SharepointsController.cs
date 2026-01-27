@@ -888,21 +888,21 @@ namespace UIP_EConsent_API.Controllers
                             }
 
                             // Security: Validate Consent_Code format (similar to Field_Key)
-                            if (string.IsNullOrWhiteSpace(c.Consent_Code) || c.Consent_Code.Length > 100)
+                            if (string.IsNullOrWhiteSpace(c.Consent_Code) || c.Consent_Code.Length > 255)
                             {
                                 return ApiResponseHelper.Error("Invalid consent code.");
                             }
 
-                            var sanitizedConsentCode = c.Consent_Code.Trim();
+                            /*var sanitizedConsentCode = c.Consent_Code.Trim();
                             var consentCodePattern = new Regex(@"^[a-zA-Z0-9_-]+$");
                             if (!consentCodePattern.IsMatch(sanitizedConsentCode))
                             {
                                 return ApiResponseHelper.Error("Consent code contains invalid characters.");
-                            }
+                            }*/
 
                             consentItems.Add(new JsonObject
                             {
-                                ["Title"] = sanitizedConsentCode,
+                                ["Title"] = c.Consent_Code.Trim(),
                                 ["Form_Submission_IdId"] = validSubmissionId,
                                 ["Form_Submission_IdValue"] = validSubmissionId,
                                 ["Consent_IdId"] = c.Consent_IdId,
@@ -910,7 +910,7 @@ namespace UIP_EConsent_API.Controllers
                                 ["Consent_No"] = StringToInt(c.Consent_No),
                                 ["Is_Checked"] = BoolToYesNo(c.value),
                                 ["Is_Required"] = BoolToYesNo(c.Is_Required),
-                                ["Consent_Code"] = sanitizedConsentCode,
+                                ["Consent_Code"] = c.Consent_Code.Trim(),
                                 ["Consent_Name_VI"] = c.Consent_Name_VI,
                                 ["Consent_Desc_VI"] = c.Consent_Desc_VI,
                                 ["Consent_Name_EN"] = c.Consent_Name_EN,
