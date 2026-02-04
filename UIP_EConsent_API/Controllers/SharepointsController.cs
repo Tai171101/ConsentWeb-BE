@@ -692,9 +692,31 @@ namespace UIP_EConsent_API.Controllers
                 {
                     return ApiResponseHelper.Error("Invalid or missing submission token.");
                 }
-                // Kiểm tra số lượng file upload
-                if ((files?.Count ?? 0) > SystemConstant.NumberLimitFileUpload)
-                    return ApiResponseHelper.Error("Exceeded the number of files uploaded.");
+                
+                // --- FILE PRE-VALIDATION (FAIL FAST) ---
+if (files != null && files.Count > 0)
+{
+    // Kiểm tra số lượng file upload
+    if (files.Count > SystemConstant.NumberLimitFileUpload)
+        return ApiResponseHelper.Error("Exceeded the number of files uploaded.");
+
+    foreach (var file in files)
+    {
+        if (file == null || file.Length == 0)
+            return ApiResponseHelper.Error("Empty file is not allowed.");
+
+        if (!FileValidationHelper.IsValidFile(file, out var error))
+        {
+            logger.LogWarning(
+                "File pre-validation failed. File={FileName}, Size={Size}, Error={Error}",
+                file.FileName,
+                file.Length,
+                error
+            );
+            return ApiResponseHelper.Error(error);
+        }
+    }
+}
 
                 // Security: Validate FormsSubmission critical fields
                 if (request.FormsSubmission.Department_IdId.HasValue &&
@@ -948,11 +970,6 @@ namespace UIP_EConsent_API.Controllers
                             {
                                 if (file == null || file.Length == 0)
                                     continue; // bỏ qua file trống
-                                if (!FileValidationHelper.IsValidFile(file, out var error))
-                                {
-                                    logger.LogWarning("File validation failed for {FileName}: {Error}", file.FileName, error);
-                                    return ApiResponseHelper.Error(error);
-                                }
                                 var extension = Path.GetExtension(file.FileName)?.ToLowerInvariant();
                                 var sizeInMB = Math.Round(file.Length / (1024.0 * 1024.0), 2);
 
