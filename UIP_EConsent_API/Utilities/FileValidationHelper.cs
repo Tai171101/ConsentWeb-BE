@@ -45,35 +45,110 @@ namespace UIP_EConsent_API.Utilities
         }
 
 
-        private static bool HasValidSignature(IFormFile file, string extension)
+private static bool HasValidSignature(IFormFile file, string extension)
 {
-    if (!SystemConstant.FileSignatures.TryGetValue(extension, out var signatures))
-        return false;
-
     using var reader = new BinaryReader(file.OpenReadStream());
-    var maxLength = signatures.Max(s => s.Length);
-    var headerBytes = reader.ReadBytes(Math.Max(maxLength, 12));
+    var header = reader.ReadBytes(16);
 
-    foreach (var sig in signatures)
+    // =========================
+    // ZIP CONTAINER (Office + Zip)
+    // =========================
+    if (extension is ".docx" or ".xlsx" or ".pptx" or ".zip")
     {
-        if (headerBytes.Length < sig.Length)
-            continue;
-
-        if (headerBytes.Take(sig.Length).SequenceEqual(sig))
-        {
-            // WEBP special case
-            if (extension == ".webp")
-            {
-                return headerBytes.Length >= 12 &&
-                       headerBytes[8] == 0x57 &&
-                       headerBytes[9] == 0x45 &&
-                       headerBytes[10] == 0x42 &&
-                       headerBytes[11] == 0x50;
-            }
-
-            return true;
-        }
+        return header.Length >= 4 &&
+               header[0] == 0x50 && // P
+               header[1] == 0x4B && // K
+               (header[2] == 0x03 || header[2] == 0x05 || header[2] == 0x07) &&
+               (header[3] == 0x04 || header[3] == 0x06 || header[3] == 0x08);
     }
+
+    // =========================
+    // OLE CONTAINER (Office cũ)
+    // =========================
+    if (extension is ".doc" or ".xls" or ".ppt")
+    {
+        return header.Length >= 4 &&
+               header[0] == 0xD0 &&
+               header[1] == 0xCF &&
+               header[2] == 0x11 &&
+               header[3] == 0xE0;
+    }
+
+    // =========================
+    // PDF
+    // =========================
+    if (extension == ".pdf")
+    {
+        return header.Length >= 4 &&
+               header[0] == 0x25 && // %
+               header[1] == 0x50 && // P
+               header[2] == 0x44 && // D
+               header[3] == 0x46;   // F
+    }
+
+    // =========================
+    // IMAGES
+    // =========================
+    if (extension is ".jpg" or ".jpeg")
+        return header.Length >= 2 &&
+               header[0] == 0xFF &&
+               header[1] == 0xD8;
+
+    if (extension == ".png")
+        return header.Length >= 4 &&
+               header[0] == 0x89 &&
+               header[1] == 0x50 &&
+               header[2] == 0x4E &&
+               header[3] == 0x47;
+
+    if (extension == ".gif")
+        return header.Length >= 4 &&
+               header[0] == 0x47 &&
+               header[1] == 0x49 &&
+               header[2] == 0x46;
+
+    if (extension == ".bmp")
+        return header.Length >= 2 &&
+               header[0] == 0x42 &&
+               header[1] == 0x4D;
+
+    if (extension == ".tiff")
+        return header.Length >= 4 &&
+              ((header[0] == 0x49 && header[1] == 0x49) ||   // II
+               (header[0] == 0x4D && header[1] == 0x4D));    // MM
+
+    if (extension == ".webp")
+        return header.Length >= 12 &&
+               header[0] == 0x52 && // RIFF
+               header[1] == 0x49 &&
+               header[2] == 0x46 &&
+               header[3] == 0x46 &&
+               header[8] == 0x57 && // WEBP
+               header[9] == 0x45 &&
+               header[10] == 0x42 &&
+               header[11] == 0x50;
+
+    // =========================
+    // TEXT FILES (no signature)
+    // =========================
+    if (extension is ".txt" or ".csv")
+        return true;
+
+    // =========================
+    // COMPRESSED
+    // =========================
+    if (extension == ".7z")
+        return header.Length >= 6 &&
+               header[0] == 0x37 &&
+               header[1] == 0x7A &&
+               header[2] == 0xBC &&
+               header[3] == 0xAF;
+
+    if (extension == ".rar")
+        return header.Length >= 4 &&
+               header[0] == 0x52 &&
+               header[1] == 0x61 &&
+               header[2] == 0x72;
 
     return false;
 }
@@ -87,6 +162,6 @@ namespace UIP_EConsent_API.Utilities
             var headerBytes = reader.ReadBytes(expectedSignature.Length);
 
             return expectedSignature.SequenceEqual(headerBytes);
-        }
-    }*/
+        }*/
+    }
 }
