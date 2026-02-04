@@ -99,9 +99,9 @@ namespace UIP_EConsent_API.Controllers
                                       .Replace("..", string.Empty);
 
             // Whitelist: only allow alphanumeric, dot, underscore, dash, and space
-            var allowedChars = new Regex(@"^[a-zA-Z0-9._\-\s]+$");
-            if (!allowedChars.IsMatch(safeFileName))
-            {
+            //var allowedChars = new Regex(@"^[a-zA-Z0-9._\-\s]+$");
+            //if (!allowedChars.IsMatch(safeFileName))
+            //{
                 // Remove invalid characters, keep only allowed ones
                 var sb = new StringBuilder();
                 foreach (var c in safeFileName)
@@ -110,7 +110,7 @@ namespace UIP_EConsent_API.Controllers
                         sb.Append(c);
                 }
                 safeFileName = sb.ToString();
-            }
+            //}
 
             // Enforce maximum length
             if (safeFileName.Length > 255)
@@ -164,9 +164,9 @@ namespace UIP_EConsent_API.Controllers
             if (sanitized.Length > SystemConstant.NumberLimitFieldTextInput)
                 throw new ArgumentException("Field key is too long.");
 
-            var allowedPattern = new Regex(@"^[a-zA-Z0-9_-]+$");
-            if (!allowedPattern.IsMatch(sanitized))
-                throw new ArgumentException("Field key contains invalid characters.");
+            //var allowedPattern = new Regex(@"^[a-zA-Z0-9_-]+$");
+            //if (!allowedPattern.IsMatch(sanitized))
+            //    throw new ArgumentException("Field key contains invalid characters.");
 
             return sanitized;
         }

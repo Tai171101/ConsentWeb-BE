@@ -1086,9 +1086,9 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
                                       .Replace("..", string.Empty);
 
             // Whitelist: only allow alphanumeric, dot, underscore, dash, and space
-            var allowedChars = new Regex(@"^[a-zA-Z0-9._\-\s]+$");
-            if (!allowedChars.IsMatch(safeFileName))
-            {
+            //var allowedChars = new Regex(@"^[a-zA-Z0-9._\-\s]+$");
+            //if (!allowedChars.IsMatch(safeFileName))
+            //{
                 // Remove invalid characters, keep only allowed ones
                 var sb = new StringBuilder();
                 foreach (var c in safeFileName)
@@ -1097,7 +1097,7 @@ namespace UIP_EConsent_API.Repositories.Sharepoints
                         sb.Append(c);
                 }
                 safeFileName = sb.ToString();
-            }
+            //}
 
             // Enforce maximum length
             if (safeFileName.Length > 255)

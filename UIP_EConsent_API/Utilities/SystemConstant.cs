@@ -69,7 +69,7 @@ namespace UIP_EConsent_API.Utilities
         public const long MaxFileSizeBytes = 1 * 1024 * 1024; // 1 MB
 
         // Magic bytes (file signature) để xác định loại file thật sự
-        public static readonly Dictionary<string, byte[]> FileSignatures = new()
+        /*public static readonly Dictionary<string, byte[]> FileSignatures = new()
         {
             // Documents
             { ".pdf", new byte[] { 0x25, 0x50, 0x44, 0x46 } }, // %PDF
@@ -95,6 +95,48 @@ namespace UIP_EConsent_API.Utilities
             { ".zip", new byte[] { 0x50, 0x4B, 0x03, 0x04 } },
             { ".7z", new byte[] { 0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C } },
             { ".rar", new byte[] { 0x52, 0x61, 0x72, 0x21 } }
-        };
+        };*/
+
+        public static readonly Dictionary<string, List<byte[]>> FileSignatures = new()
+{
+    [".jpg"] = new()
+    {
+        new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 },
+        new byte[] { 0xFF, 0xD8, 0xFF, 0xE1 },
+        new byte[] { 0xFF, 0xD8, 0xFF, 0xE8 }
+    },
+
+    [".jpeg"] = new()
+    {
+        new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 },
+        new byte[] { 0xFF, 0xD8, 0xFF, 0xE1 }
+    },
+
+    [".png"] = new()
+    {
+        new byte[] { 0x89, 0x50, 0x4E, 0x47 }
+    },
+
+    [".tiff"] = new()
+    {
+        new byte[] { 0x49, 0x49, 0x2A, 0x00 },
+        new byte[] { 0x4D, 0x4D, 0x00, 0x2A }
+    },
+
+    [".webp"] = new()
+    {
+        new byte[] { 0x52, 0x49, 0x46, 0x46 } // RIFF + WEBP check sau
+    },
+
+    [".pdf"] = new()
+    {
+        new byte[] { 0x25, 0x50, 0x44, 0x46 }
+    },
+
+    [".zip"] = new()
+    {
+        new byte[] { 0x50, 0x4B, 0x03, 0x04 }
+    }
+};
     }
 }

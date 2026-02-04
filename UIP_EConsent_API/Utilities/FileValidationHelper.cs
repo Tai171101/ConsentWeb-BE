@@ -44,7 +44,40 @@ namespace UIP_EConsent_API.Utilities
             return true;
         }
 
+
         private static bool HasValidSignature(IFormFile file, string extension)
+{
+    if (!SystemConstant.FileSignatures.TryGetValue(extension, out var signatures))
+        return false;
+
+    using var reader = new BinaryReader(file.OpenReadStream());
+    var maxLength = signatures.Max(s => s.Length);
+    var headerBytes = reader.ReadBytes(Math.Max(maxLength, 12));
+
+    foreach (var sig in signatures)
+    {
+        if (headerBytes.Length < sig.Length)
+            continue;
+
+        if (headerBytes.Take(sig.Length).SequenceEqual(sig))
+        {
+            // WEBP special case
+            if (extension == ".webp")
+            {
+                return headerBytes.Length >= 12 &&
+                       headerBytes[8] == 0x57 &&
+                       headerBytes[9] == 0x45 &&
+                       headerBytes[10] == 0x42 &&
+                       headerBytes[11] == 0x50;
+            }
+
+            return true;
+        }
+    }
+
+    return false;
+}
+        /*private static bool HasValidSignature(IFormFile file, string extension)
         {
             if (!SystemConstant.FileSignatures.ContainsKey(extension))
                 return false;
@@ -55,5 +88,5 @@ namespace UIP_EConsent_API.Utilities
 
             return expectedSignature.SequenceEqual(headerBytes);
         }
-    }
+    }*/
 }
