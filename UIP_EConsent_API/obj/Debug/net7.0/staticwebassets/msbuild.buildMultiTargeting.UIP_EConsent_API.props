@@ -1,0 +1,3 @@
+﻿<Project>
+  <Import Project="..\build\UIP_EConsent_API.props" />
+</Project>
